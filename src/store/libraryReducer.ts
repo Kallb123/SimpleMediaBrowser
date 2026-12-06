@@ -1,6 +1,12 @@
-import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+import { createAction, createSlice, PayloadAction } from '@reduxjs/toolkit';
+import type { Action, UnknownAction } from '@reduxjs/toolkit';
 import type { RootState } from './store';
-import { IMediaObject } from '@/scripts/FileScanner';
+import { audioPartFiles } from '@/scripts/libraryUtils';
+import type { IMediaObject, dataSources } from '@/scripts/libraryUtils';
+// Type-only, like the LibraryStore import below: personalLibrary imports types from this module.
+import type { IPersonalVideo } from '@/scripts/personalLibrary';
+// Type-only: LibraryStore imports types from this module, so a value import would be a cycle.
+import type { PersistedLibrary } from '@/scripts/LibraryStore';
 
 /** User-supplied overrides for a media item (show, movie, or episode). */
 export interface IMediaOverride {
@@ -57,6 +63,15 @@ export interface IMediaShow {
      * without needing a per-item override.  Absent means use the global setting.
      */
     metadataSource?: dataSources;
+    /** The `IMediaSource.uri` of the source folder this show was scanned from. */
+    sourceUri?: string;
+    /**
+     * Set when this show's source could not be read during the most recent
+     * scan (e.g. its storage device is disconnected) and it was carried
+     * forward from the previous scan instead of being dropped. The UI hides
+     * shows with this flag rather than deleting their metadata.
+     */
+    unavailable?: boolean;
 }
 
 export interface IMediaSeason {
@@ -117,9 +132,44 @@ export interface IMediaAudiobook {
      * by a scan.  Set once and carried forward on every subsequent rescan.
      */
     firstDetected?: number;
+    /** The `IMediaSource.uri` of the source folder this audiobook was scanned from. */
+    sourceUri?: string;
+    /**
+     * Set when this audiobook's source could not be read during the most
+     * recent scan (e.g. its storage device is disconnected) and it was
+     * carried forward from the previous scan instead of being dropped. The
+     * UI hides audiobooks with this flag rather than deleting their metadata.
+     */
+    unavailable?: boolean;
 }
 
-export type IRawScanList = string[];
+/**
+ * Where the in-app player left off in an audiobook (see `scripts/AudiobookPlayer.ts`).
+ * Keyed by the audiobook's `folderKey` in `LibraryState.listenProgress`.
+ */
+export interface IListenProgress {
+  /** `parsedPath` of the part being listened to (an `IAudiobookFile.parsedPath`). */
+  partPath: string;
+  /** Position within that part, in seconds. */
+  position: number;
+  /** Length of that part in seconds, once the player has loaded it (0 when unknown). */
+  duration: number;
+  /** Timestamp (`Date.now()`) the progress was recorded; the later one wins on import. */
+  updatedAt: number;
+}
+
+/**
+ * Where the in-app video player left off in a movie or episode (see `scripts/VideoProgressTracker.ts`).
+ * Keyed by the file's `parsedPath` in `LibraryState.watchProgress`.
+ */
+export interface IWatchProgress {
+  /** Position in seconds. */
+  position: number;
+  /** Length of the video in seconds, once known (0 when unknown). */
+  duration: number;
+  /** Timestamp (`Date.now()`) the progress was recorded; the later one wins on import. */
+  updatedAt: number;
+}
 
 /**
  * Payload for a single episode entry streamed to Redux during scanning.
@@ -151,72 +201,64 @@ export interface MergeEpisodePayload {
   metadataSource?: dataSources;
 }
 
-/** Progress information for an in-progress scan. */
-export interface ScanProgress {
-  /** Current phase of the scan. */
-  phase: 'idle' | 'collecting' | 'thumbnails' | 'enriching';
-  /** Number of media files found so far during the collecting phase. */
-  filesFound: number;
-  /** Number of thumbnails successfully generated or failed so far. */
-  thumbnailsDone: number;
-  /** Total number of thumbnails to generate (set when the thumbnail phase begins). */
-  thumbnailsTotal: number;
-  /** Number of metadata items (shows + movies) processed so far during enrichment. */
-  metadataDone: number;
-  /** Total number of metadata items to process during enrichment. */
-  metadataTotal: number;
-  /**
-   * 1-based index of the source currently being collected.
-   * Only present during the 'collecting' phase when there is more than one source.
-   */
-  currentSourceIndex?: number;
-  /** Total number of sources being scanned. Only present when there is more than one source. */
-  sourcesTotal?: number;
-}
-
-export type contentTypes = 'tv' | 'movie' | 'audiobook';
-export type dataSources = 'tmdb' | 'tvdb';
+export type contentTypes = 'tv' | 'movie' | 'audiobook' | 'personal';
+export type { dataSources };
 export type viewTypes = 'flat' | 'show' | 'show+season' | 'show/season';
 export type viewOrientations = 'poster' | 'banner';
 
 // Define a type for the slice state
-interface LibraryState {
+export interface LibraryState {
   mediaLibrary: IMediaLibrary;
   movies: IMediaObject[];
   audiobooks: IMediaAudiobook[];
-  scanList: IRawScanList;
-  isScanning: boolean;
+  /** Videos from Personal sources (see `scripts/personalLibrary.ts`); never shown in the Library (home) section. */
+  personal: IPersonalVideo[];
+  /** Cached image URI of a Personal folder (`folder.jpg` etc.), keyed by `personalFolderKey` ('' = a source root). */
+  personalFolderPosters: { [folderKey: string]: string };
   thumbnails: { [path: string]: string };
   /**
    * User-supplied overrides keyed by a namespaced string:
    *   "show:<showName>"      – for a TV show folder
    *   "movie:<path>"         – for a movie file
    *   "episode:<path>"       – for an episode file
+   *   "audiobook:<folderKey>" – for an audiobook
+   *   "personal:<parsedPath>" – for a Personal video
    */
   mediaOverrides: { [key: string]: IMediaOverride };
-  /** Live progress information updated during an active scan. */
-  scanProgress: ScanProgress;
+  /**
+   * Files the user has watched / listened to: file `parsedPath` (the decoded SAF URI, the
+   * same identity `episode:`/`movie:` override keys use) → timestamp (`Date.now()`) it was
+   * marked. Lives beside `mediaOverrides`, not on the scanned objects, so it survives
+   * rescans (which rebuild those) and a source being temporarily unavailable. Entries
+   * for files that no longer exist are harmless and kept.
+   */
+  watched: { [key: string]: number };
+  /**
+   * In-app audiobook resume points: audiobook `folderKey` → where listening stopped. Like
+   * `watched`, it sits beside the scanned objects so rescans don't lose it. An entry is
+   * removed when the last part finishes, so the next play starts from the beginning.
+   */
+  listenProgress: { [folderKey: string]: IListenProgress };
+  /**
+   * In-app video resume points: file `parsedPath` → where watching stopped. Like `watched`,
+   * it sits beside the scanned objects so rescans don't lose it. An entry is removed once
+   * the video counts as watched, so the next play starts from the beginning.
+   */
+  watchProgress: { [parsedPath: string]: IWatchProgress };
 }
-
-export const INITIAL_SCAN_PROGRESS: ScanProgress = {
-  phase: 'idle',
-  filesFound: 0,
-  thumbnailsDone: 0,
-  thumbnailsTotal: 0,
-  metadataDone: 0,
-  metadataTotal: 0,
-};
 
 // Define the initial state using that type
 const initialState: LibraryState = {
   mediaLibrary: {},
   movies: [],
   audiobooks: [],
-  scanList: [],
-  isScanning: false,
+  personal: [],
+  personalFolderPosters: {},
   thumbnails: {},
   mediaOverrides: {},
-  scanProgress: INITIAL_SCAN_PROGRESS,
+  watched: {},
+  listenProgress: {},
+  watchProgress: {},
 }
 
 export const settingsSlice = createSlice({
@@ -225,14 +267,21 @@ export const settingsSlice = createSlice({
   initialState,
   reducers: {
     // Use the PayloadAction type to declare the contents of `action.payload`
-    addToScanList: (state, action: PayloadAction<string>) => {
-      state.scanList.push(action.payload);
-    },
-    setScanList: (state, action: PayloadAction<string[]>) => {
-      state.scanList = action.payload;
-    },
-    clearScanList: (state, action: PayloadAction<string>) => {
-      state.scanList = [];
+    /**
+     * Replaces the persisted parts of the library with what was loaded from the
+     * SQLite library store at startup (see `libraryPersistence.ts`).
+     */
+    hydrateLibrary: (state, action: PayloadAction<PersistedLibrary>) => {
+      state.mediaLibrary = action.payload.mediaLibrary;
+      state.movies = action.payload.movies;
+      state.audiobooks = action.payload.audiobooks;
+      state.personal = action.payload.personal ?? [];
+      state.personalFolderPosters = action.payload.personalFolderPosters ?? {};
+      state.mediaOverrides = action.payload.mediaOverrides;
+      state.thumbnails = action.payload.thumbnails;
+      state.watched = action.payload.watched ?? {};
+      state.listenProgress = action.payload.listenProgress ?? {};
+      state.watchProgress = action.payload.watchProgress ?? {};
     },
     setMediaLibrary: (state, action: PayloadAction<IMediaLibrary>) => {
       state.mediaLibrary = action.payload;
@@ -242,6 +291,25 @@ export const settingsSlice = createSlice({
     },
     setAudiobooks: (state, action: PayloadAction<IMediaAudiobook[]>) => {
       state.audiobooks = action.payload;
+    },
+    setPersonal: (state, action: PayloadAction<IPersonalVideo[]>) => {
+      state.personal = action.payload;
+    },
+    setPersonalFolderPosters: (state, action: PayloadAction<{ [folderKey: string]: string }>) => {
+      state.personalFolderPosters = action.payload;
+    },
+    /** Updates a Personal video's looked-up metadata by file path; only the fields provided are set. */
+    updatePersonalMetadata: (state, action: PayloadAction<{
+      path: string;
+      resolvedTitle?: string;
+      channel?: string;
+      poster?: string;
+    }>) => {
+      const video = state.personal.find((v) => v.path === action.payload.path);
+      if (!video) return;
+      if (action.payload.resolvedTitle !== undefined) video.resolvedTitle = action.payload.resolvedTitle;
+      if (action.payload.channel !== undefined) video.channel = action.payload.channel;
+      if (action.payload.poster !== undefined) video.poster = action.payload.poster;
     },
     /**
      * Appends a batch of audiobooks, deduplicating by folderKey so re-scanning
@@ -282,17 +350,6 @@ export const settingsSlice = createSlice({
       const audiobook = state.audiobooks.find((a) => a.folderKey === action.payload);
       if (!audiobook) return;
       audiobook.poster = '';
-    },
-    setIsScanning: (state, action: PayloadAction<boolean>) => {
-      state.isScanning = action.payload;
-      // Reset progress to idle when scanning stops so stale values are not shown
-      // on the next scan's initial render.
-      if (!action.payload) {
-        state.scanProgress = INITIAL_SCAN_PROGRESS;
-      }
-    },
-    setScanProgress: (state, action: PayloadAction<ScanProgress>) => {
-      state.scanProgress = action.payload;
     },
     setThumbnail: (state, action: PayloadAction<{ path: string; uri: string }>) => {
       state.thumbnails[action.payload.path] = action.payload.uri;
@@ -380,6 +437,51 @@ export const settingsSlice = createSlice({
     clearMediaOverride: (state, action: PayloadAction<string>) => {
       delete state.mediaOverrides[action.payload];
     },
+    /** Marks files (by `parsedPath`) as watched/listened at `watchedAt`; re-marking refreshes the timestamp. */
+    markWatched: (state, action: PayloadAction<{ keys: string[]; watchedAt: number }>) => {
+      for (const key of action.payload.keys) state.watched[key] = action.payload.watchedAt;
+    },
+    /** Clears the watched mark of files (by `parsedPath`); keys that were never marked are ignored. */
+    markUnwatched: (state, action: PayloadAction<string[]>) => {
+      for (const key of action.payload) delete state.watched[key];
+    },
+    /** Folds imported watched marks into the current ones, keeping the later timestamp per file. */
+    mergeWatched: (state, action: PayloadAction<{ [key: string]: number }>) => {
+      for (const [key, at] of Object.entries(action.payload)) {
+        const existing = state.watched[key];
+        if (existing === undefined || at > existing) state.watched[key] = at;
+      }
+    },
+    /** Records where in-app listening of an audiobook stopped (replaces any previous point). */
+    setListenProgress: (state, action: PayloadAction<{ folderKey: string; progress: IListenProgress }>) => {
+      state.listenProgress[action.payload.folderKey] = action.payload.progress;
+    },
+    /** Forgets an audiobook's resume point (finished, or reset by the user). */
+    clearListenProgress: (state, action: PayloadAction<string>) => {
+      delete state.listenProgress[action.payload];
+    },
+    /** Folds imported resume points into the current ones, keeping the later `updatedAt` per audiobook. */
+    mergeListenProgress: (state, action: PayloadAction<{ [folderKey: string]: IListenProgress }>) => {
+      for (const [key, progress] of Object.entries(action.payload)) {
+        const existing = state.listenProgress[key];
+        if (existing === undefined || progress.updatedAt > existing.updatedAt) state.listenProgress[key] = progress;
+      }
+    },
+    /** Records where in-app watching of a movie or episode stopped (replaces any previous point). */
+    setWatchProgress: (state, action: PayloadAction<{ key: string; progress: IWatchProgress }>) => {
+      state.watchProgress[action.payload.key] = action.payload.progress;
+    },
+    /** Forgets a video's resume point (watched, or reset by the user). */
+    clearWatchProgress: (state, action: PayloadAction<string>) => {
+      delete state.watchProgress[action.payload];
+    },
+    /** Folds imported resume points into the current ones, keeping the later `updatedAt` per video. */
+    mergeWatchProgress: (state, action: PayloadAction<{ [key: string]: IWatchProgress }>) => {
+      for (const [key, progress] of Object.entries(action.payload)) {
+        const existing = state.watchProgress[key];
+        if (existing === undefined || progress.updatedAt > existing.updatedAt) state.watchProgress[key] = progress;
+      }
+    },
     clearShowMetadata: (state, action: PayloadAction<string>) => {
       const show = state.mediaLibrary[action.payload];
       if (!show) return;
@@ -395,6 +497,14 @@ export const settingsSlice = createSlice({
       const movie = state.movies.find((m) => m.path === action.payload);
       if (!movie) return;
       movie.poster = '';
+    },
+    /** Drops a Personal video's looked-up title, channel and poster; the next scan restores sidecar data. */
+    clearPersonalMetadata: (state, action: PayloadAction<string>) => {
+      const video = state.personal.find((v) => v.path === action.payload);
+      if (!video) return;
+      video.resolvedTitle = undefined;
+      video.channel = undefined;
+      video.poster = '';
     },
     clearEpisodeMetadata: (state, action: PayloadAction<string>) => {
       for (const show of Object.values(state.mediaLibrary) as IMediaShow[]) {
@@ -425,19 +535,26 @@ export const settingsSlice = createSlice({
       const movie = state.movies.find((m) => m.path === action.payload.path);
       if (movie) movie.lastOpened = action.payload.lastOpened;
     },
+    /** Records when a Personal video was last opened, keyed by its file path. */
+    setPersonalLastOpened: (state, action: PayloadAction<{ path: string; lastOpened: number }>) => {
+      const video = state.personal.find((v) => v.path === action.payload.path);
+      if (video) video.lastOpened = action.payload.lastOpened;
+    },
     /** Records when an audiobook (any of its parts) was last opened in an external player. */
     setAudiobookLastOpened: (state, action: PayloadAction<{ folderKey: string; lastOpened: number }>) => {
       const audiobook = state.audiobooks.find((a) => a.folderKey === action.payload.folderKey);
       if (audiobook) audiobook.lastOpened = action.payload.lastOpened;
     },
     /**
-     * Clears both the TV library and the movie list.  Dispatched at the start
+     * Clears the TV library, movie list, audiobooks and Personal videos.  Dispatched at the start
      * of each scan so stale data is not shown before streaming results arrive.
      */
     clearLibraryAndMovies: (state) => {
       state.mediaLibrary = {};
       state.movies = [];
       state.audiobooks = [];
+      state.personal = [];
+      state.personalFolderPosters = {};
     },
     /**
      * Incrementally upserts a batch of TV episodes into the library.
@@ -523,7 +640,7 @@ export const settingsSlice = createSlice({
         const removeShow = state.mediaLibrary[removeKey];
         if (!removeShow) continue;
         // Merge seasons and episodes
-        for (const [seasonKey, season] of Object.entries(removeShow.seasons) as Array<[string, IMediaSeason]>) {
+        for (const [seasonKey, season] of Object.entries(removeShow.seasons) as [string, IMediaSeason][]) {
           if (!keepShow.seasons[seasonKey]) {
             keepShow.seasons[seasonKey] = season;
           } else {
@@ -575,7 +692,8 @@ export const settingsSlice = createSlice({
     /**
      * Clears all cached poster data:
      * - Removes the `poster` field from every entry in `mediaOverrides`.
-     * - Resets the poster URI to an empty string for every show and movie in the library.
+     * - Resets the poster URI to an empty string for every show, movie, audiobook and Personal video
+     *   (and drops the Personal folder posters).
      * - Clears provider-sourced episode thumbnails from every episode.
      * Call this after deleting the smb_posters and smb_thumbnails_tmdb directories from disk.
      */
@@ -597,6 +715,10 @@ export const settingsSlice = createSlice({
       for (const audiobook of state.audiobooks) {
         audiobook.poster = '';
       }
+      for (const video of state.personal) {
+        video.poster = '';
+      }
+      state.personalFolderPosters = {};
     },
     /**
      * Batch-updates episode metadata (title and/or thumbnail) for all
@@ -643,17 +765,41 @@ export const settingsSlice = createSlice({
   },
 })
 
-export const { addToScanList, setScanList, clearScanList, setMediaLibrary, setMovies, setAudiobooks, appendAudiobookBatch, setAudiobookPoster, updateAudiobookMetadata, clearAudiobookMetadata, setIsScanning, setScanProgress, setThumbnail, clearThumbnails, updateShowMetadata, updateMovieMetadata, setMediaOverride, clearMediaOverride, clearShowMetadata, clearMovieMetadata, clearEpisodeMetadata, setEpisodeLastOpened, setMovieLastOpened, setAudiobookLastOpened, clearLibraryAndMovies, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster, mergeDuplicateShows, clearPosterOverrides, clearTvdbPosterOverrides, clearAllOverrides, updateSeasonEpisodeMetadata, clearShowEpisodeMetadata } = settingsSlice.actions;
+export const { hydrateLibrary, setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, updatePersonalMetadata, clearPersonalMetadata, setPersonalLastOpened, appendAudiobookBatch, setAudiobookPoster, updateAudiobookMetadata, clearAudiobookMetadata, setThumbnail, clearThumbnails, updateShowMetadata, updateMovieMetadata, setMediaOverride, clearMediaOverride, markWatched, markUnwatched, mergeWatched, setListenProgress, clearListenProgress, mergeListenProgress, setWatchProgress, clearWatchProgress, mergeWatchProgress, clearShowMetadata, clearMovieMetadata, clearEpisodeMetadata, setEpisodeLastOpened, setMovieLastOpened, setAudiobookLastOpened, clearLibraryAndMovies, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster, mergeDuplicateShows, clearPosterOverrides, clearTvdbPosterOverrides, clearAllOverrides, updateSeasonEpisodeMetadata, clearShowEpisodeMetadata } = settingsSlice.actions;
 
 // Other code such as selectors can use the imported `RootState` type
-export const selectScanList = (state: RootState) => state.libraryReducer.scanList;
 export const selectMediaLibrary = (state: RootState) => state.libraryReducer.mediaLibrary;
 export const selectMovies = (state: RootState) => state.libraryReducer.movies;
 export const selectAudiobooks = (state: RootState) => state.libraryReducer.audiobooks ?? [];
-export const selectIsScanning = (state: RootState) => state.libraryReducer.isScanning;
+export const selectPersonal = (state: RootState) => state.libraryReducer.personal ?? [];
+export const selectPersonalFolderPosters = (state: RootState) => state.libraryReducer.personalFolderPosters ?? {};
 export const selectThumbnails = (state: RootState) => state.libraryReducer.thumbnails;
 export const selectMediaOverrides = (state: RootState) => state.libraryReducer.mediaOverrides;
-export const selectScanProgress = (state: RootState) => state.libraryReducer.scanProgress;
+export const selectWatched = (state: RootState) => state.libraryReducer.watched;
+export const selectListenProgress = (state: RootState) => state.libraryReducer.listenProgress;
+export const selectWatchProgress = (state: RootState) => state.libraryReducer.watchProgress;
+
+/** True when `keys` is non-empty and every key is marked watched (an empty folder is never "all watched"). */
+export function areAllWatched(watched: { [key: string]: number }, keys: readonly string[]): boolean {
+  return keys.length > 0 && keys.every((key) => watched[key] !== undefined);
+}
+
+/** Watch keys (file `parsedPath`s) of a season's episodes, skipping episodes the user hid. */
+export function getSeasonWatchKeys(season: IMediaSeason, overrides: { [key: string]: IMediaOverride } = {}): string[] {
+  return (Object.values(season.episodes) as IMediaObject[])
+    .filter((ep) => !overrides[`episode:${ep.parsedPath}`]?.hidden)
+    .map((ep) => ep.parsedPath);
+}
+
+/** Watch keys of every episode across all of a show's seasons, skipping hidden episodes. */
+export function getShowWatchKeys(show: IMediaShow, overrides: { [key: string]: IMediaOverride } = {}): string[] {
+  return (Object.values(show.seasons) as IMediaSeason[]).flatMap((season) => getSeasonWatchKeys(season, overrides));
+}
+
+/** Watch keys of an audiobook's audio parts (stray non-audio entries are not parts). */
+export function getAudiobookWatchKeys(audiobook: IMediaAudiobook): string[] {
+  return audioPartFiles(audiobook.files).map((file) => file.parsedPath);
+}
 
 /** Latest `lastOpened` timestamp among a season's episodes, or undefined if none were ever opened. */
 export function getSeasonLastOpened(season: IMediaSeason): number | undefined {
@@ -701,4 +847,16 @@ export function getShowFirstDetected(show: IMediaShow): number | undefined {
   return latest;
 }
 
-export default settingsSlice.reducer
+/**
+ * Applies several library actions as ONE dispatch, so store subscribers (library autosave,
+ * every mounted browse screen) are notified once for the whole batch instead of once per
+ * action. Used by MetadataService to coalesce its per-item metadata updates during enrichment.
+ */
+export const applyLibraryActions = createAction<UnknownAction[]>('settings/applyLibraryActions');
+
+export default function libraryReducer(state: LibraryState | undefined, action: Action): LibraryState {
+  if (applyLibraryActions.match(action)) {
+    return action.payload.reduce<LibraryState>((acc, a) => settingsSlice.reducer(acc, a), state ?? settingsSlice.getInitialState());
+  }
+  return settingsSlice.reducer(state, action);
+}

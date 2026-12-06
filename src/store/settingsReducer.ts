@@ -1,12 +1,39 @@
-import { createSlice, PayloadAction } from '@reduxjs/toolkit'
+import { createSelector, createSlice, PayloadAction } from '@reduxjs/toolkit'
+import { ALL_BEDTIME_DAYS, DEFAULT_BEDTIME_SLOT } from '@/utils/bedtime'
 import type { RootState } from './store'
 
-export type contentTypes = 'tv' | 'movie' | 'audiobook';
+/** A bedtime window that repeats on the given weekdays (0 = Sunday … 6 = Saturday, JS getDay order). */
+export interface BedtimeSlot {
+  /** Sorted ascending, unique, each 0..6. A window that crosses midnight belongs to the day it starts on. */
+  days: number[]
+  /** "HH:MM" local time at which the window starts. */
+  start: string
+  /** "HH:MM" local time at which the window ends; earlier than `start` means it runs overnight into the next day. */
+  end: string
+}
+export type contentTypes = 'tv' | 'movie' | 'audiobook' | 'personal';
 export type dataSources = 'tmdb' | 'tvdb';
 export type viewTypes = 'flat' | 'show' | 'show+season' | 'show/season';
 export type viewOrientations = 'poster' | 'list';
-export type defaultPages = 'home' | 'tv' | 'movies' | 'audiobooks';
+export type defaultPages = 'home' | 'tv' | 'movies' | 'audiobooks' | 'personal';
+/** How the Personal library is browsed: mirroring the on-disk folder tree, or as one flat list of videos. */
+export type personalLayouts = 'folders' | 'flat';
 export type appColorSchemes = 'light' | 'dark' | 'system';
+/** How audiobooks are played: in the app's own player (with resume) or handed to an external app. */
+export type audiobookPlayers = 'inapp' | 'external';
+/** How movies and episodes are played: in the app's own player (with resume) or handed to an external app. */
+export type videoPlayers = 'inapp' | 'external';
+/**
+ * Temporary experiment switch for issue 244. 'legacy' keeps focused inputs clear of the keyboard with
+ * `useKeyboardAwareScroll` + `KeyboardAvoidingView`; 'library' uses react-native-keyboard-controller's
+ * `KeyboardAwareScrollView` instead.
+ */
+export type keyboardHandlingModes = 'legacy' | 'library';
+/**
+ * What the in-app video player does when an episode reaches its end credits: nothing, offer the
+ * next episode ("Up next" card), or offer it and start it automatically after a countdown.
+ */
+export type videoAutoPlayNextModes = 'off' | 'prompt' | 'countdown';
 export type sortOrders = 'alphabetical' | 'reverseAlphabetical' | 'lastOpened' | 'reverseLastOpened' | 'recentlyAdded';
 
 export interface IMediaSource {
@@ -38,6 +65,40 @@ interface SettingsState {
   fetchEpisodeThumbnails: boolean
   appColorScheme: appColorSchemes
   sortOrder: sortOrders
+  bedtimeEnabled: boolean
+  /** When bedtime mode applies: each slot is a start/end window that repeats on some weekdays. */
+  bedtimeSlots: BedtimeSlot[]
+  /** Pre-#257 single window ("HH:MM"); only read as a migration fallback when `bedtimeSlots` is missing. */
+  bedtimeStart?: string
+  bedtimeEnd?: string
+  /** Content types that stay accessible while bedtime mode is in effect. */
+  bedtimeAllowedTypes: contentTypes[]
+  videoPlayer: videoPlayers
+  audiobookPlayer: audiobookPlayers
+  keyboardHandling: keyboardHandlingModes
+  /** In-app audiobook playback speed (1 = normal). */
+  audiobookPlaybackRate: number
+  /** Seconds the in-app audiobook player steps back when resuming after a pause; 0 = off. */
+  audiobookRewindSeconds: number
+  /**
+   * Preferred subtitle language for the in-app video player: null = never chosen (keep the
+   * player's default), 'off' = subtitles turned off, otherwise a language code from the track.
+   */
+  videoSubtitleLanguage: string | null
+  /** Preferred audio language for the in-app video player; null = never chosen (keep the default). */
+  videoAudioLanguage: string | null
+  /** Show the resume progress bar on movie / episode tiles and rows. */
+  videoShowProgressBar: boolean
+  /** Offer the subtitle / audio track picker (and apply the remembered languages) in the in-app video player. */
+  videoTrackPickerEnabled: boolean
+  /** Offer a playback speed control in the in-app video player (off = always normal speed). */
+  videoSpeedControlEnabled: boolean
+  /** In-app video playback speed (1 = normal), remembered across videos. */
+  videoPlaybackRate: number
+  videoAutoPlayNext: videoAutoPlayNextModes
+  /** Show a sort-order dropdown in the drawer (sidebar) for quick switching. */
+  showSidebarSort: boolean
+  personalLayout: personalLayouts
 }
 
 // Define the initial state using that type
@@ -59,7 +120,28 @@ const initialState: SettingsState = {
   fetchEpisodeThumbnails: true,
   appColorScheme: 'system',
   sortOrder: 'alphabetical',
+  bedtimeEnabled: false,
+  bedtimeSlots: [{ ...DEFAULT_BEDTIME_SLOT, days: [...ALL_BEDTIME_DAYS] }],
+  bedtimeAllowedTypes: ['audiobook'],
+  videoPlayer: 'inapp',
+  audiobookPlayer: 'inapp',
+  keyboardHandling: 'legacy',
+  audiobookPlaybackRate: 1,
+  audiobookRewindSeconds: 10,
+  videoSubtitleLanguage: null,
+  videoAudioLanguage: null,
+  videoShowProgressBar: true,
+  videoTrackPickerEnabled: true,
+  videoSpeedControlEnabled: true,
+  videoPlaybackRate: 1,
+  videoAutoPlayNext: 'prompt',
+  showSidebarSort: false,
+  personalLayout: 'folders',
 }
+
+// Stable fallback for persisted state that predates bedtime mode, so selectors don't
+// return a fresh array (and force re-renders) on every call.
+const DEFAULT_BEDTIME_ALLOWED_TYPES: contentTypes[] = ['audiobook'];
 
 export const settingsSlice = createSlice({
   name: 'settings',
@@ -127,10 +209,66 @@ export const settingsSlice = createSlice({
     setSortOrder: (state, action: PayloadAction<sortOrders>) => {
       state.sortOrder = action.payload;
     },
+    setBedtimeEnabled: (state, action: PayloadAction<boolean>) => {
+      state.bedtimeEnabled = action.payload;
+    },
+    setBedtimeSlots: (state, action: PayloadAction<BedtimeSlot[]>) => {
+      state.bedtimeSlots = action.payload;
+      delete state.bedtimeStart;
+      delete state.bedtimeEnd;
+    },
+    setBedtimeAllowedTypes: (state, action: PayloadAction<contentTypes[]>) => {
+      state.bedtimeAllowedTypes = action.payload;
+    },
+    setVideoPlayer: (state, action: PayloadAction<videoPlayers>) => {
+      state.videoPlayer = action.payload;
+    },
+    setAudiobookPlayer: (state, action: PayloadAction<audiobookPlayers>) => {
+      state.audiobookPlayer = action.payload;
+    },
+    setKeyboardHandling: (state, action: PayloadAction<keyboardHandlingModes>) => {
+      state.keyboardHandling = action.payload;
+    },
+    setAudiobookPlaybackRate: (state, action: PayloadAction<number>) => {
+      if (!Number.isFinite(action.payload)) return;
+      state.audiobookPlaybackRate = Math.min(2, Math.max(0.5, action.payload));
+    },
+    setAudiobookRewindSeconds: (state, action: PayloadAction<number>) => {
+      if (!Number.isFinite(action.payload)) return;
+      state.audiobookRewindSeconds = Math.min(300, Math.max(0, Math.round(action.payload)));
+    },
+    setVideoSubtitleLanguage: (state, action: PayloadAction<string | null>) => {
+      state.videoSubtitleLanguage = action.payload;
+    },
+    setVideoAudioLanguage: (state, action: PayloadAction<string | null>) => {
+      state.videoAudioLanguage = action.payload;
+    },
+    setVideoShowProgressBar: (state, action: PayloadAction<boolean>) => {
+      state.videoShowProgressBar = action.payload;
+    },
+    setVideoTrackPickerEnabled: (state, action: PayloadAction<boolean>) => {
+      state.videoTrackPickerEnabled = action.payload;
+    },
+    setVideoSpeedControlEnabled: (state, action: PayloadAction<boolean>) => {
+      state.videoSpeedControlEnabled = action.payload;
+    },
+    setVideoPlaybackRate: (state, action: PayloadAction<number>) => {
+      if (!Number.isFinite(action.payload)) return;
+      state.videoPlaybackRate = Math.min(2, Math.max(0.5, action.payload));
+    },
+    setVideoAutoPlayNext: (state, action: PayloadAction<videoAutoPlayNextModes>) => {
+      state.videoAutoPlayNext = action.payload;
+    },
+    setShowSidebarSort: (state, action: PayloadAction<boolean>) => {
+      state.showSidebarSort = action.payload;
+    },
+    setPersonalLayout: (state, action: PayloadAction<personalLayouts>) => {
+      state.personalLayout = action.payload;
+    },
   },
 })
 
-export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder } = settingsSlice.actions;
+export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout } = settingsSlice.actions;
 
 // Other code such as selectors can use the imported `RootState` type
 export const selectMediaSources = (state: RootState) => state.settingsReducer.mediaSources ?? [];
@@ -156,5 +294,41 @@ export const selectAppColorScheme = (state: RootState): appColorSchemes =>
   (state.settingsReducer.appColorScheme ?? 'system') as appColorSchemes;
 export const selectSortOrder = (state: RootState): sortOrders =>
   (state.settingsReducer.sortOrder ?? 'alphabetical') as sortOrders;
+export const selectVideoPlayer = (state: RootState): videoPlayers => state.settingsReducer.videoPlayer ?? 'inapp';
+export const selectAudiobookPlayer = (state: RootState): audiobookPlayers => state.settingsReducer.audiobookPlayer ?? 'inapp';
+// Anything but 'library' (missing, or a stale/corrupt persisted value) means the existing behaviour.
+export const selectKeyboardHandling = (state: RootState): keyboardHandlingModes =>
+  state.settingsReducer.keyboardHandling === 'library' ? 'library' : 'legacy';
+export const selectAudiobookPlaybackRate = (state: RootState): number => state.settingsReducer.audiobookPlaybackRate ?? 1;
+export const selectAudiobookRewindSeconds = (state: RootState): number => state.settingsReducer.audiobookRewindSeconds ?? 10;
+export const selectVideoSubtitleLanguage = (state: RootState): string | null => state.settingsReducer.videoSubtitleLanguage ?? null;
+export const selectVideoAudioLanguage = (state: RootState): string | null => state.settingsReducer.videoAudioLanguage ?? null;
+export const selectVideoShowProgressBar = (state: RootState): boolean => state.settingsReducer.videoShowProgressBar ?? true;
+export const selectVideoTrackPickerEnabled = (state: RootState): boolean => state.settingsReducer.videoTrackPickerEnabled ?? true;
+export const selectVideoSpeedControlEnabled = (state: RootState): boolean => state.settingsReducer.videoSpeedControlEnabled ?? true;
+export const selectVideoPlaybackRate = (state: RootState): number => state.settingsReducer.videoPlaybackRate ?? 1;
+// A missing or stale/corrupt persisted value means the default ('prompt').
+export const selectVideoAutoPlayNext = (state: RootState): videoAutoPlayNextModes => {
+  const mode = state.settingsReducer.videoAutoPlayNext;
+  return mode === 'off' || mode === 'countdown' ? mode : 'prompt';
+};
+export const selectShowSidebarSort = (state: RootState): boolean => state.settingsReducer.showSidebarSort ?? false;
+// Anything but 'flat' (missing, or a stale/corrupt persisted value) means the default ('folders').
+export const selectPersonalLayout = (state: RootState): personalLayouts =>
+  state.settingsReducer.personalLayout === 'flat' ? 'flat' : 'folders';
+export const selectBedtimeEnabled = (state: RootState) => state.settingsReducer.bedtimeEnabled ?? false;
+// Persisted state that predates per-day slots (#257) only has bedtimeStart/bedtimeEnd; it
+// becomes a single every-day slot. Memoised so the fallback keeps one reference per input.
+export const selectBedtimeSlots: (state: RootState) => BedtimeSlot[] = createSelector(
+  [
+    (state: RootState) => state.settingsReducer.bedtimeSlots,
+    (state: RootState) => state.settingsReducer.bedtimeStart,
+    (state: RootState) => state.settingsReducer.bedtimeEnd,
+  ],
+  (slots, legacyStart, legacyEnd): BedtimeSlot[] =>
+    slots ?? [{ days: [...ALL_BEDTIME_DAYS], start: legacyStart ?? DEFAULT_BEDTIME_SLOT.start, end: legacyEnd ?? DEFAULT_BEDTIME_SLOT.end }],
+);
+export const selectBedtimeAllowedTypes = (state: RootState) =>
+  state.settingsReducer.bedtimeAllowedTypes ?? DEFAULT_BEDTIME_ALLOWED_TYPES;
 
 export default settingsSlice.reducer

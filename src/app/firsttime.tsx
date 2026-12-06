@@ -1,12 +1,11 @@
-import { StyleSheet, Button, Switch, ScrollView, View, Platform } from 'react-native';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StyleSheet, Button, Switch, View, Platform } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { HelloWave } from '@/components/HelloWave';
 import { ThemedText } from '@/components/ThemedText';
 import { ThemedView } from '@/components/ThemedView';
 import { ThemedTextInput } from '@/components/ThemedTextInput';
-import { router } from 'expo-router';
+import { KeyboardAwareForm } from '@/components/KeyboardAwareForm';
+import { useKeyboardAwareScroll } from '@/hooks/useKeyboardAwareScroll';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useState } from 'react';
 import { StorageKeys } from '@/constants/StorageKeys';
@@ -14,6 +13,7 @@ import { useDispatch } from 'react-redux';
 import { setPassword, setEnableThumbnailGeneration } from '@/store/settingsReducer';
 import { AddMediaSource } from '@/components/ui/AddMediaSource';
 import { logger } from '@/scripts/Logger';
+import { useFirstTimeSetup } from '@/contexts/FirstTimeSetupContext';
 import Constants from 'expo-constants';
 
 const DIVIDER_COLOR = 'rgba(128,128,128,0.35)';
@@ -23,8 +23,11 @@ export default function FirstTime() {
   const [sourceAdded, setSourceAdded] = useState(false);
   const [enableThumbnailGeneration, setEnableThumbnailGenerationLocal] = useState(false);
   const dispatch = useDispatch();
+  const { setSetupComplete } = useFirstTimeSetup();
   const appVersion = Constants.expoConfig?.version ?? 'unknown';
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardAwareScroll();
+  const { handleInputFocus, handleInputBlur } = keyboard;
 
   logger.log('FirstTime', 'FirstTime screen rendered');
 
@@ -35,9 +38,10 @@ export default function FirstTime() {
     }
     dispatch(setEnableThumbnailGeneration(enableThumbnailGeneration));
     await AsyncStorage.setItem(StorageKeys.FIRST_TIME_SETUP_KEY, JSON.stringify(false));
-    logger.log('FirstTime', 'First-time setup key written to AsyncStorage. Navigating to home.');
-    router.replace('/(drawer)');
-  }, [password, enableThumbnailGeneration, dispatch]);
+    logger.log('FirstTime', 'First-time setup key written to AsyncStorage. Opening the app.');
+    // The root layout's guards swap firsttime for the drawer.
+    setSetupComplete(true);
+  }, [password, enableThumbnailGeneration, dispatch, setSetupComplete]);
 
   const contentPlatformStyle = Platform.select({
     android: {
@@ -49,8 +53,12 @@ export default function FirstTime() {
   return (
     <SafeAreaView style={styles.container}>
     <ThemedView style={styles.container}>
-    <KeyboardAvoidingView style={styles.container} behavior="padding" automaticOffset>
-    <ScrollView contentContainerStyle={[styles.contentContainer, contentPlatformStyle]}>
+    <KeyboardAwareForm
+      keyboard={keyboard}
+      automaticOffset
+      avoidingViewStyle={styles.container}
+      contentContainerStyle={[styles.contentContainer, contentPlatformStyle, { paddingBottom: 20 }]}
+    >
       <View style={styles.header}>
         <ThemedText type="title">Welcome to Zibo</ThemedText>
         <HelloWave />
@@ -62,6 +70,8 @@ export default function FirstTime() {
         <View style={styles.field}>
           <ThemedTextInput
             onChangeText={onChangePassword}
+            onFocus={handleInputFocus}
+            onBlur={handleInputBlur}
             value={password ?? ""}
             placeholder="Leave blank for no password"
             keyboardType="default"
@@ -108,8 +118,7 @@ export default function FirstTime() {
       <View style={styles.footerContainer}>
         <ThemedText style={styles.footerText}>Version {appVersion}</ThemedText>
       </View>
-    </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardAwareForm>
     </ThemedView>
     </SafeAreaView>
   );

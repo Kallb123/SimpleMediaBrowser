@@ -2,7 +2,7 @@
  * ImportExportService — import/export functionality for Zibo.
  *
  * Provides three operations:
- *  1. exportJson  – save settings, overrides and/or matched metadata to a JSON file.
+ *  1. exportJson  – save settings, overrides, watched marks, listening/video progress and/or matched metadata to a JSON file.
  *  2. importJson  – restore state from a previously exported JSON file.
  *  3. exportToFilesystem – write smb.json metadata, poster images and episode thumbnails
  *                          alongside the media files in the configured SAF directories.
@@ -14,11 +14,14 @@ import { store } from '@/store/store';
 import {
     setMediaOverride,
     clearAllOverrides,
+    mergeWatched,
+    mergeListenProgress,
+    mergeWatchProgress,
     updateShowMetadata,
     updateMovieMetadata,
     updateSeasonEpisodeMetadata,
 } from '@/store/libraryReducer';
-import type { IMediaOverride, IMediaShow } from '@/store/libraryReducer';
+import type { IMediaOverride, IMediaShow, IListenProgress, IWatchProgress } from '@/store/libraryReducer';
 import {
     setDataSource,
     setMediaStructure,
@@ -34,11 +37,36 @@ import {
     setFetchEpisodeNames,
     setFetchEpisodeThumbnails,
     setAppColorScheme,
+    setSortOrder,
+    setShowSidebarSort,
+    setVideoPlayer,
+    setAudiobookPlayer,
+    setAudiobookPlaybackRate,
+    setAudiobookRewindSeconds,
+    setVideoSubtitleLanguage,
+    setVideoAudioLanguage,
+    setVideoShowProgressBar,
+    setVideoTrackPickerEnabled,
+    setVideoSpeedControlEnabled,
+    setVideoPlaybackRate,
+    setVideoAutoPlayNext,
+    setBedtimeEnabled,
+    setBedtimeSlots,
+    selectBedtimeSlots,
+    setBedtimeAllowedTypes,
+    setPersonalLayout,
 } from '@/store/settingsReducer';
-import type { IMediaSource, dataSources, viewTypes, viewOrientations, defaultPages, appColorSchemes } from '@/store/settingsReducer';
+import type { IMediaSource, dataSources, viewTypes, viewOrientations, defaultPages, appColorSchemes, videoPlayers, audiobookPlayers, contentTypes, sortOrders, videoAutoPlayNextModes, personalLayouts } from '@/store/settingsReducer';
+import { ALL_BEDTIME_DAYS, formatTimeOfDay, parseTimeOfDay, sanitizeBedtimeSlots } from '@/utils/bedtime';
 import { logger } from '@/scripts/Logger';
 import type { SmbJsonData, SmbJsonShowData, SmbJsonMovieData } from '@/scripts/SmbTypes';
 import { smbThumbFilename } from '@/scripts/SmbTypes';
+
+// Mirrors the `sortOrders` union so an import can reject unknown values.
+const SORT_ORDERS: readonly sortOrders[] = ['alphabetical', 'reverseAlphabetical', 'lastOpened', 'reverseLastOpened', 'recentlyAdded'];
+
+// Mirrors the `defaultPages` union so an import can reject unknown values.
+const DEFAULT_PAGES: readonly defaultPages[] = ['home', 'tv', 'movies', 'audiobooks', 'personal'];
 
 // Re-export smb.json types so callers can import them from this module.
 export type { SmbJsonData, SmbJsonShowData, SmbJsonMovieData };
@@ -163,6 +191,8 @@ export interface JsonExportOptions {
     includeSettings: boolean;
     /** Include all user-defined media overrides (title, sort title, poster, etc.). */
     includeOverrides: boolean;
+    /** Include which files are marked watched / listened, and where in-app audiobook listening and video watching stopped. */
+    includeWatched: boolean;
     /** Include matched metadata IDs and episode names from enrichment. */
     includeMatches: boolean;
 }
@@ -186,6 +216,12 @@ interface SmbExportJson {
     exportedAt: string;
     settings?: Record<string, unknown>;
     overrides?: Record<string, IMediaOverride>;
+    /** Watched/listened files: file `parsedPath` → time it was marked. */
+    watched?: Record<string, number>;
+    /** In-app audiobook resume points: audiobook `folderKey` → where listening stopped. */
+    listenProgress?: Record<string, IListenProgress>;
+    /** In-app video resume points: file `parsedPath` → where watching stopped. */
+    watchProgress?: Record<string, IWatchProgress>;
     matches?: {
         shows: Record<string, ShowMatchExport>;
         movies: MovieMatchExport[];
@@ -200,7 +236,8 @@ interface SmbExportJson {
  * `smb_export_YYYY-MM-DDTHH-MM-SS.json`.
  *
  * Note: media source URIs and the settings password are intentionally excluded
- * from the export because they are device-specific or sensitive.
+ * from the export because they are device-specific or sensitive. Bedtime-mode
+ * settings are included (importing requires an unlocked Settings screen anyway).
  */
 export async function exportJson(options: JsonExportOptions): Promise<void> {
     const state = store.getState();
@@ -226,11 +263,34 @@ export async function exportJson(options: JsonExportOptions): Promise<void> {
             fetchEpisodeNames: s.fetchEpisodeNames,
             fetchEpisodeThumbnails: s.fetchEpisodeThumbnails,
             appColorScheme: s.appColorScheme,
+            sortOrder: s.sortOrder,
+            showSidebarSort: s.showSidebarSort,
+            personalLayout: s.personalLayout,
+            videoPlayer: s.videoPlayer,
+            audiobookPlayer: s.audiobookPlayer,
+            audiobookPlaybackRate: s.audiobookPlaybackRate,
+            audiobookRewindSeconds: s.audiobookRewindSeconds,
+            videoSubtitleLanguage: s.videoSubtitleLanguage,
+            videoAudioLanguage: s.videoAudioLanguage,
+            videoShowProgressBar: s.videoShowProgressBar,
+            videoTrackPickerEnabled: s.videoTrackPickerEnabled,
+            videoSpeedControlEnabled: s.videoSpeedControlEnabled,
+            videoPlaybackRate: s.videoPlaybackRate,
+            videoAutoPlayNext: s.videoAutoPlayNext,
+            bedtimeEnabled: s.bedtimeEnabled,
+            bedtimeSlots: selectBedtimeSlots(state),
+            bedtimeAllowedTypes: s.bedtimeAllowedTypes,
         };
     }
 
     if (options.includeOverrides) {
         payload.overrides = { ...state.libraryReducer.mediaOverrides };
+    }
+
+    if (options.includeWatched) {
+        payload.watched = { ...state.libraryReducer.watched };
+        payload.listenProgress = { ...state.libraryReducer.listenProgress };
+        payload.watchProgress = { ...state.libraryReducer.watchProgress };
     }
 
     if (options.includeMatches) {
@@ -321,13 +381,46 @@ export async function importJson(): Promise<{ applied: string[] }> {
         if (s.tmdbApiKey === null || typeof s.tmdbApiKey === 'string') store.dispatch(setTmdbApiKey(s.tmdbApiKey as string | null));
         if (s.tvdbApiKey === null || typeof s.tvdbApiKey === 'string') store.dispatch(setTvdbApiKey(s.tvdbApiKey as string | null));
         if (s.tvdbPin === null || typeof s.tvdbPin === 'string') store.dispatch(setTvdbPin(s.tvdbPin as string | null));
-        if (typeof s.defaultPage === 'string') store.dispatch(setDefaultPage(s.defaultPage as defaultPages));
+        if (typeof s.defaultPage === 'string' && DEFAULT_PAGES.includes(s.defaultPage as defaultPages)) store.dispatch(setDefaultPage(s.defaultPage as defaultPages));
         if (typeof s.enablePosterFetching === 'boolean') store.dispatch(setEnablePosterFetching(s.enablePosterFetching));
         if (typeof s.enableThumbnailGeneration === 'boolean') store.dispatch(setEnableThumbnailGeneration(s.enableThumbnailGeneration));
         if (typeof s.rescanOnStartup === 'boolean') store.dispatch(setRescanOnStartup(s.rescanOnStartup));
         if (typeof s.fetchEpisodeNames === 'boolean') store.dispatch(setFetchEpisodeNames(s.fetchEpisodeNames));
         if (typeof s.fetchEpisodeThumbnails === 'boolean') store.dispatch(setFetchEpisodeThumbnails(s.fetchEpisodeThumbnails));
         if (typeof s.appColorScheme === 'string') store.dispatch(setAppColorScheme(s.appColorScheme as appColorSchemes));
+        if (typeof s.sortOrder === 'string' && SORT_ORDERS.includes(s.sortOrder as sortOrders)) store.dispatch(setSortOrder(s.sortOrder as sortOrders));
+        if (typeof s.showSidebarSort === 'boolean') store.dispatch(setShowSidebarSort(s.showSidebarSort));
+        if (s.personalLayout === 'folders' || s.personalLayout === 'flat') store.dispatch(setPersonalLayout(s.personalLayout as personalLayouts));
+        if (s.videoPlayer === 'inapp' || s.videoPlayer === 'external') store.dispatch(setVideoPlayer(s.videoPlayer as videoPlayers));
+        if (s.audiobookPlayer === 'inapp' || s.audiobookPlayer === 'external') store.dispatch(setAudiobookPlayer(s.audiobookPlayer as audiobookPlayers));
+        if (typeof s.audiobookPlaybackRate === 'number' && Number.isFinite(s.audiobookPlaybackRate)) store.dispatch(setAudiobookPlaybackRate(s.audiobookPlaybackRate));
+        if (typeof s.audiobookRewindSeconds === 'number' && Number.isFinite(s.audiobookRewindSeconds)) store.dispatch(setAudiobookRewindSeconds(s.audiobookRewindSeconds));
+        if (s.videoSubtitleLanguage === null || (typeof s.videoSubtitleLanguage === 'string' && s.videoSubtitleLanguage)) store.dispatch(setVideoSubtitleLanguage(s.videoSubtitleLanguage as string | null));
+        if (s.videoAudioLanguage === null || (typeof s.videoAudioLanguage === 'string' && s.videoAudioLanguage)) store.dispatch(setVideoAudioLanguage(s.videoAudioLanguage as string | null));
+        if (typeof s.videoShowProgressBar === 'boolean') store.dispatch(setVideoShowProgressBar(s.videoShowProgressBar));
+        if (typeof s.videoTrackPickerEnabled === 'boolean') store.dispatch(setVideoTrackPickerEnabled(s.videoTrackPickerEnabled));
+        if (typeof s.videoSpeedControlEnabled === 'boolean') store.dispatch(setVideoSpeedControlEnabled(s.videoSpeedControlEnabled));
+        if (typeof s.videoPlaybackRate === 'number' && Number.isFinite(s.videoPlaybackRate)) store.dispatch(setVideoPlaybackRate(s.videoPlaybackRate));
+        if (s.videoAutoPlayNext === 'off' || s.videoAutoPlayNext === 'prompt' || s.videoAutoPlayNext === 'countdown') store.dispatch(setVideoAutoPlayNext(s.videoAutoPlayNext as videoAutoPlayNextModes));
+        if (typeof s.bedtimeEnabled === 'boolean') store.dispatch(setBedtimeEnabled(s.bedtimeEnabled));
+        // Slots and allowed types are validated: a malformed window or an empty list would
+        // otherwise lock every library (or none) without the user noticing.
+        const bedtimeSlots = sanitizeBedtimeSlots(s.bedtimeSlots);
+        if (bedtimeSlots) {
+            store.dispatch(setBedtimeSlots(bedtimeSlots));
+        } else {
+            // Files exported before per-day slots carry a single window, which applies every day.
+            const legacyStart = typeof s.bedtimeStart === 'string' ? parseTimeOfDay(s.bedtimeStart) : null;
+            const legacyEnd = typeof s.bedtimeEnd === 'string' ? parseTimeOfDay(s.bedtimeEnd) : null;
+            if (legacyStart !== null && legacyEnd !== null) {
+                store.dispatch(setBedtimeSlots([{ days: [...ALL_BEDTIME_DAYS], start: formatTimeOfDay(legacyStart), end: formatTimeOfDay(legacyEnd) }]));
+            }
+        }
+        if (Array.isArray(s.bedtimeAllowedTypes)) {
+            const validTypes: contentTypes[] = ['tv', 'movie', 'audiobook', 'personal'];
+            const allowed = validTypes.filter((t) => (s.bedtimeAllowedTypes as unknown[]).includes(t));
+            if (allowed.length > 0) store.dispatch(setBedtimeAllowedTypes(allowed));
+        }
         applied.push('settings');
     }
 
@@ -339,6 +432,41 @@ export async function importJson(): Promise<{ applied: string[] }> {
             }
         }
         applied.push('overrides');
+    }
+
+    if (data.watched && typeof data.watched === 'object' && !Array.isArray(data.watched)) {
+        // Merged rather than replacing, so importing never un-watches what was watched since the export.
+        const incoming: Record<string, number> = {};
+        for (const [key, at] of Object.entries(data.watched)) {
+            if (typeof at === 'number' && Number.isFinite(at)) incoming[key] = at;
+        }
+        store.dispatch(mergeWatched(incoming));
+        applied.push('watched');
+    }
+
+    if (data.listenProgress && typeof data.listenProgress === 'object' && !Array.isArray(data.listenProgress)) {
+        // Merged (later `updatedAt` wins), so importing never rewinds listening done since the export.
+        const incoming: Record<string, IListenProgress> = {};
+        for (const [folderKey, p] of Object.entries(data.listenProgress)) {
+            if (p && typeof p.partPath === 'string' && Number.isFinite(p.position) && Number.isFinite(p.duration) && Number.isFinite(p.updatedAt)) {
+                incoming[folderKey] = { partPath: p.partPath, position: p.position, duration: p.duration, updatedAt: p.updatedAt };
+            }
+        }
+        store.dispatch(mergeListenProgress(incoming));
+        applied.push('listenProgress');
+    }
+
+    if (data.watchProgress && typeof data.watchProgress === 'object' && !Array.isArray(data.watchProgress)) {
+        // Merged (later `updatedAt` wins), so importing never rewinds watching done since the export.
+        const isNonNegative = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+        const incoming: Record<string, IWatchProgress> = {};
+        for (const [key, p] of Object.entries(data.watchProgress)) {
+            if (p && isNonNegative(p.position) && isNonNegative(p.duration) && isNonNegative(p.updatedAt)) {
+                incoming[key] = { position: p.position, duration: p.duration, updatedAt: p.updatedAt };
+            }
+        }
+        store.dispatch(mergeWatchProgress(incoming));
+        applied.push('watchProgress');
     }
 
     if (data.matches && typeof data.matches === 'object') {

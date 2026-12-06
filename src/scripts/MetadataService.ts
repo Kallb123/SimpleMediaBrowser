@@ -1,14 +1,25 @@
 import { File } from 'expo-file-system';
-import { store } from '@/store/store';
-import { updateShowMetadata, updateMovieMetadata, updateAudiobookMetadata, setScanProgress, mergeDuplicateShows, updateSeasonEpisodeMetadata, clearShowEpisodeMetadata } from '@/store/libraryReducer';
+import { librarySink } from '@/scripts/librarySink';
+import { scanProgressDispatcher } from '@/scripts/scanProgressDispatcher';
+import { createBatcher } from '@/scripts/batchedDispatch';
+import type { UnknownAction } from '@reduxjs/toolkit';
+import { applyLibraryActions, updateShowMetadata, updateMovieMetadata, updateAudiobookMetadata, updatePersonalMetadata, updateShowPoster, setMoviePoster, mergeDuplicateShows, updateSeasonEpisodeMetadata, clearShowEpisodeMetadata } from '@/store/libraryReducer';
 import type { IMediaLibrary, IMediaShow, IMediaSeason, IMediaAudiobook, dataSources } from '@/store/libraryReducer';
-import type { IMediaObject } from '@/scripts/FileScanner';
-import { fuzzyKey } from '@/scripts/FileScanner';
+import type { IMediaObject } from '@/scripts/libraryUtils';
+import { fuzzyKey } from '@/scripts/libraryUtils';
+import { personalOverrideKey } from '@/scripts/personalLibrary';
+import type { IPersonalVideo } from '@/scripts/personalLibrary';
 import { logger } from '@/scripts/Logger';
 import type { IMetadataProvider } from '@/scripts/providers/IMetadataProvider';
 import { TmdbProvider } from '@/scripts/providers/TmdbProvider';
 import { TvdbProvider } from '@/scripts/providers/TvdbProvider';
 import { AudiobookProvider } from '@/scripts/providers/AudiobookProvider';
+import { downloadYoutubeThumbnail, fetchYoutubeOEmbed } from '@/scripts/providers/YouTubeProvider';
+
+/** Metadata actions are applied to the library in batches of at most this many... */
+const METADATA_BATCH_MAX_ITEMS = 25;
+/** ...or after this long, so results still appear promptly when items are slow (network-bound). */
+const METADATA_BATCH_INTERVAL_MS = 300;
 
 export class MetadataService {
     private static _instance: MetadataService | null = null;
@@ -20,13 +31,21 @@ export class MetadataService {
         return MetadataService._instance;
     }
 
-    /** Enrich the TV library, the movie list, and audiobooks concurrently. */
-    async enrichAll(library: IMediaLibrary, movies: IMediaObject[], audiobooks: IMediaAudiobook[] = [], isCancelled: () => boolean = () => false): Promise<void> {
-        // Read credentials and global settings from the Redux store.
-        const settings = store.getState().settingsReducer;
+    /**
+     * Instantiates the configured providers and builds the per-item provider resolvers
+     * used by every enrichment entry point.  The resolvers check, in order: a per-item
+     * `metadataSourceOverride`, the item's own `metadataSource`, then the global setting.
+     *
+     * Authenticates TVDB (short-lived JWT) once per call, so this runs once per
+     * enrichment run rather than per item.
+     */
+    private async buildProviders(): Promise<{
+        resolveShowProvider: (showName: string, show: IMediaShow) => IMetadataProvider | null;
+        resolveMovieProvider: (movie: IMediaObject) => IMetadataProvider | null;
+    }> {
+        const settings = librarySink.getState().settingsReducer;
         const globalSource: dataSources = settings.dataSource ?? 'tmdb';
 
-        // Instantiate available providers.
         const tmdbProvider: TmdbProvider | null = settings.tmdbApiKey
             ? new TmdbProvider(settings.tmdbApiKey)
             : null;
@@ -34,15 +53,11 @@ export class MetadataService {
             ? new TvdbProvider(settings.tvdbApiKey, settings.tvdbPin ?? undefined)
             : null;
 
-        // Authenticate TVDB once per enrichment run (short-lived JWT).
         if (tvdbProvider) {
             await tvdbProvider.authenticate();
         }
 
-        if (isCancelled()) return;
-
-        // Provider resolver: checks per-item override → per-show source → global setting.
-        const overrides = store.getState().libraryReducer.mediaOverrides;
+        const overrides = librarySink.getState().libraryReducer.mediaOverrides;
         const resolveShowProvider = (showName: string, show: IMediaShow): IMetadataProvider | null => {
             const overrideSource = overrides[`show:${showName}`]?.metadataSourceOverride;
             const preferred = overrideSource ?? show.metadataSource ?? globalSource;
@@ -56,56 +71,89 @@ export class MetadataService {
             return tmdbProvider;
         };
 
+        return { resolveShowProvider, resolveMovieProvider };
+    }
+
+    /**
+     * Collects the per-item metadata actions of one enrichment pass and applies them to the
+     * library as a single `applyLibraryActions` dispatch per batch. Dispatching each action
+     * on its own notified every store subscriber (library autosave, all mounted browse
+     * screens) once per show/movie/season. Callers must `flush()` when their pass ends.
+     */
+    private createLibraryBatcher() {
+        return createBatcher<UnknownAction>(
+            (actions) => {
+                librarySink.dispatch(actions.length === 1 ? actions[0] : applyLibraryActions(actions));
+            },
+            METADATA_BATCH_MAX_ITEMS,
+            METADATA_BATCH_INTERVAL_MS,
+        );
+    }
+
+    /**
+     * Enrich the TV library, the movie list, audiobooks and Personal videos concurrently.
+     * Personal videos are only looked up online (YouTube) when poster fetching is enabled.
+     */
+    async enrichAll(library: IMediaLibrary, movies: IMediaObject[], audiobooks: IMediaAudiobook[] = [], isCancelled: () => boolean = () => false, personal: IPersonalVideo[] = []): Promise<void> {
+        // Read global settings from the Redux store (credentials are handled in buildProviders).
+        const settings = librarySink.getState().settingsReducer;
+
+        const { resolveShowProvider, resolveMovieProvider } = await this.buildProviders();
+
+        if (isCancelled()) return;
+
         // First pass: collapse shows whose names differ only in punctuation / capitalisation.
         // This ensures we don't make separate requests for e.g. "Grey's Anatomy" and
         // "Greys Anatomy" that would otherwise remain as two distinct library entries.
         this.deduplicateByFuzzyName();
         // Re-read the library after fuzzy dedup so we don't enrich entries that were merged.
-        const dedupedLibrary = store.getState().libraryReducer.mediaLibrary;
+        const dedupedLibrary = librarySink.getState().libraryReducer.mediaLibrary;
 
         // Audiobook cover art comes from the keyless iTunes Search API.
         const audiobookProvider = new AudiobookProvider();
 
         const showNames = Object.keys(dedupedLibrary);
-        const metadataTotal = showNames.length + movies.length + audiobooks.length;
+        // Only videos with a known YouTube id have anything to look up (needs no API key).
+        const personalTargets = (settings.enablePosterFetching ?? true) ? personal.filter((v) => v.youtubeId) : [];
+        const metadataTotal = showNames.length + movies.length + audiobooks.length + personalTargets.length;
         // Announce the enriching phase so the UI can show a progress banner.
-        store.dispatch(setScanProgress({
+        scanProgressDispatcher.immediate({
             phase: 'enriching',
             filesFound: 0,
             thumbnailsDone: 0,
             thumbnailsTotal: 0,
             metadataDone: 0,
             metadataTotal,
-        }));
+        });
         // Shared mutable progress state threaded through both enrichment tasks so TV + movie
         // completions both contribute to the same running total.
         const progress = { done: 0 };
-        // Dispatch progress every N items to avoid flooding Redux for large libraries,
-        // and always on the final item so the counter reaches 100%.
-        const METADATA_PROGRESS_INTERVAL = 5;
+        // Per-item ticks are rate-limited (with a trailing dispatch, flushed below) to avoid
+        // flooding Redux for large libraries.
         const makeDispatchProgress = (currentTotal: number) => () => {
-            if (progress.done % METADATA_PROGRESS_INTERVAL === 0 || progress.done === currentTotal) {
-                store.dispatch(setScanProgress({
-                    phase: 'enriching',
-                    filesFound: 0,
-                    thumbnailsDone: 0,
-                    thumbnailsTotal: 0,
-                    metadataDone: progress.done,
-                    metadataTotal: currentTotal,
-                }));
-            }
+            scanProgressDispatcher.throttled({
+                phase: 'enriching',
+                filesFound: 0,
+                thumbnailsDone: 0,
+                thumbnailsTotal: 0,
+                metadataDone: progress.done,
+                metadataTotal: currentTotal,
+            });
         };
         const dispatchProgress = makeDispatchProgress(metadataTotal);
         const results = await Promise.allSettled([
             this.enrichLibrary(dedupedLibrary, resolveShowProvider, progress, dispatchProgress, isCancelled),
             this.enrichMovies(movies, resolveMovieProvider, progress, dispatchProgress, isCancelled),
             this.enrichAudiobooks(audiobooks, audiobookProvider, progress, dispatchProgress, isCancelled),
+            this.enrichPersonal(personalTargets, progress, dispatchProgress, isCancelled),
         ]);
         for (const result of results) {
             if (result.status === 'rejected') {
                 logger.error('MetadataService', 'enrichAll: a task was rejected', result.reason);
             }
         }
+        // Make sure the last throttled tick (the true final count) reaches the UI.
+        scanProgressDispatcher.flush();
 
         if (isCancelled()) return;
 
@@ -117,7 +165,7 @@ export class MetadataService {
         const fetchEpisodeNames = settings.fetchEpisodeNames ?? true;
         const fetchEpisodeThumbnails = settings.fetchEpisodeThumbnails ?? true;
         if (fetchEpisodeNames || fetchEpisodeThumbnails) {
-            const enrichedLibrary = store.getState().libraryReducer.mediaLibrary;
+            const enrichedLibrary = librarySink.getState().libraryReducer.mediaLibrary;
             // Count seasons for shows that now have a provider ID.
             let seasonCount = 0;
             for (const show of Object.values(enrichedLibrary) as IMediaShow[]) {
@@ -127,18 +175,131 @@ export class MetadataService {
             }
             if (seasonCount > 0) {
                 const episodeMetadataTotal = progress.done + seasonCount;
-                store.dispatch(setScanProgress({
+                scanProgressDispatcher.immediate({
                     phase: 'enriching',
                     filesFound: 0,
                     thumbnailsDone: 0,
                     thumbnailsTotal: 0,
                     metadataDone: progress.done,
                     metadataTotal: episodeMetadataTotal,
-                }));
+                });
                 const dispatchEpisodeProgress = makeDispatchProgress(episodeMetadataTotal);
                 await this.enrichEpisodes(enrichedLibrary, resolveShowProvider, fetchEpisodeNames, fetchEpisodeThumbnails, progress, dispatchEpisodeProgress, isCancelled);
+                scanProgressDispatcher.flush();
             }
         }
+    }
+
+    /**
+     * Enriches only the given shows and movies, then their episodes.
+     *
+     * Used by the bulk edit-mode actions, which act on an explicit selection rather than
+     * the whole library.  Deliberately skips the fuzzy-name and provider-ID dedup passes
+     * that {@link enrichAll} runs — those look at the entire library and could merge
+     * entries the user never selected.
+     *
+     * Note this does *not* bypass the "poster already cached" skip in `enrichLibrary` /
+     * `enrichMovies`; callers wanting a forced refetch must clear the cached poster state
+     * for the selection first.
+     *
+     * @param showNames  Redux library keys of the selected shows.
+     * @param moviePaths `parsedPath` values of the selected movies.
+     * @param personalPaths `path` (SAF URI) values of the selected Personal videos.
+     */
+    async enrichSelection(showNames: string[], moviePaths: string[], isCancelled: () => boolean = () => false, personalPaths: string[] = []): Promise<void> {
+        const settings = librarySink.getState().settingsReducer;
+        const { resolveShowProvider, resolveMovieProvider } = await this.buildProviders();
+
+        if (isCancelled()) return;
+
+        // Read the subsets fresh so any state the caller just cleared is reflected here.
+        const state = librarySink.getState();
+        const librarySubset: IMediaLibrary = {};
+        for (const showName of showNames) {
+            const show = state.libraryReducer.mediaLibrary[showName];
+            if (show) librarySubset[showName] = show;
+        }
+        const moviesSubset = (state.libraryReducer.movies as IMediaObject[])
+            .filter((movie) => moviePaths.includes(movie.parsedPath));
+        const personalSubset = (state.libraryReducer.personal ?? [])
+            .filter((video) => video.youtubeId && personalPaths.includes(video.path));
+
+        const selectedShowNames = Object.keys(librarySubset);
+        const metadataTotal = selectedShowNames.length + moviesSubset.length + personalSubset.length;
+        if (metadataTotal === 0) {
+            logger.log('MetadataService', 'enrichSelection: nothing to enrich');
+            return;
+        }
+        logger.log('MetadataService', `enrichSelection: ${selectedShowNames.length} show(s), ${moviesSubset.length} movie(s), ${personalSubset.length} personal video(s)`);
+
+        scanProgressDispatcher.immediate({
+            phase: 'enriching',
+            filesFound: 0,
+            thumbnailsDone: 0,
+            thumbnailsTotal: 0,
+            metadataDone: 0,
+            metadataTotal,
+        });
+        const progress = { done: 0 };
+        const dispatchProgress = () => {
+            scanProgressDispatcher.throttled({
+                phase: 'enriching',
+                filesFound: 0,
+                thumbnailsDone: 0,
+                thumbnailsTotal: 0,
+                metadataDone: progress.done,
+                metadataTotal,
+            });
+        };
+
+        const results = await Promise.allSettled([
+            this.enrichLibrary(librarySubset, resolveShowProvider, progress, dispatchProgress, isCancelled),
+            this.enrichMovies(moviesSubset, resolveMovieProvider, progress, dispatchProgress, isCancelled),
+            this.enrichPersonal(personalSubset, progress, dispatchProgress, isCancelled),
+        ]);
+        for (const result of results) {
+            if (result.status === 'rejected') {
+                logger.error('MetadataService', 'enrichSelection: a task was rejected', result.reason);
+            }
+        }
+        // Make sure the last throttled tick (the true final count) reaches the UI.
+        scanProgressDispatcher.flush();
+
+        if (isCancelled()) return;
+
+        // Episode-level enrichment for the selected shows only.
+        const fetchEpisodeNames = settings.fetchEpisodeNames ?? true;
+        const fetchEpisodeThumbnails = settings.fetchEpisodeThumbnails ?? true;
+        if (selectedShowNames.length > 0 && (fetchEpisodeNames || fetchEpisodeThumbnails)) {
+            // Re-read after poster enrichment so newly resolved provider IDs are picked up.
+            const enrichedLibrary = librarySink.getState().libraryReducer.mediaLibrary;
+            const enrichedSubset: IMediaLibrary = {};
+            let seasonCount = 0;
+            for (const showName of selectedShowNames) {
+                const show = enrichedLibrary[showName];
+                if (!show) continue;
+                enrichedSubset[showName] = show;
+                if (show.ids.tmdb || show.ids.tvdb) seasonCount += Object.keys(show.seasons).length;
+            }
+            if (seasonCount > 0) {
+                const episodeMetadataTotal = progress.done + seasonCount;
+                const dispatchEpisodeProgress = (immediate = false) => {
+                    scanProgressDispatcher[immediate ? 'immediate' : 'throttled']({
+                        phase: 'enriching',
+                        filesFound: 0,
+                        thumbnailsDone: 0,
+                        thumbnailsTotal: 0,
+                        metadataDone: progress.done,
+                        metadataTotal: episodeMetadataTotal,
+                    });
+                };
+                dispatchEpisodeProgress(true);
+                await this.enrichEpisodes(enrichedSubset, resolveShowProvider, fetchEpisodeNames, fetchEpisodeThumbnails, progress, dispatchEpisodeProgress, isCancelled);
+                scanProgressDispatcher.flush();
+            }
+        }
+
+        logger.log('MetadataService', 'enrichSelection complete');
     }
 
     /** Fetch posters for every show in the library that does not yet have one cached. */
@@ -151,8 +312,9 @@ export class MetadataService {
     ): Promise<void> {
         const showNames = Object.keys(library);
         logger.log('MetadataService', `enrichLibrary: ${showNames.length} show(s) to process`);
+        const batch = this.createLibraryBatcher();
 
-        const overrides = store.getState().libraryReducer.mediaOverrides;
+        const overrides = librarySink.getState().libraryReducer.mediaOverrides;
 
         for (const showName of showNames) {
             if (isCancelled()) {
@@ -166,8 +328,9 @@ export class MetadataService {
                 const overridePoster = overrides[`show:${showName}`]?.poster;
                 if (overridePoster) {
                     if (new File(overridePoster).exists) {
-                        const existingId = show.ids.tmdb ?? show.ids.tvdb ?? '';
-                        store.dispatch(updateShowMetadata({ showName, providerId: existingId, poster: overridePoster }));
+                        // Poster-only update: updateShowMetadata rewrites ids.tmdb/ids.tvdb (and
+                        // clears the one not matching `source`), which would corrupt the ids.
+                        batch.add(updateShowPoster({ showName, poster: overridePoster }));
                         logger.log('MetadataService', `Applying poster override for "${showName}"`);
                         continue;
                     }
@@ -206,7 +369,7 @@ export class MetadataService {
                 }
 
                 const localUri = await provider.downloadShowPoster(bestResult.id, bestResult.posterUrl);
-                store.dispatch(updateShowMetadata({
+                batch.add(updateShowMetadata({
                     showName,
                     providerId: bestResult.id,
                     source: provider.source,
@@ -223,6 +386,8 @@ export class MetadataService {
             }
         }
 
+        // Apply the last partial batch before callers read the library back.
+        batch.flush();
         logger.log('MetadataService', 'enrichLibrary complete');
     }
 
@@ -235,8 +400,9 @@ export class MetadataService {
         isCancelled: () => boolean = () => false,
     ): Promise<void> {
         logger.log('MetadataService', `enrichMovies: ${movies.length} movie(s) to process`);
+        const batch = this.createLibraryBatcher();
 
-        const overrides = store.getState().libraryReducer.mediaOverrides;
+        const overrides = librarySink.getState().libraryReducer.mediaOverrides;
 
         for (const movie of movies) {
             if (isCancelled()) {
@@ -249,8 +415,8 @@ export class MetadataService {
                 const overridePoster = overrides[`movie:${movie.parsedPath}`]?.poster;
                 if (overridePoster) {
                     if (new File(overridePoster).exists) {
-                        const existingId = movie.ids.tmdb ?? movie.ids.tvdb ?? '';
-                        store.dispatch(updateMovieMetadata({ path: movie.path, providerId: existingId, poster: overridePoster }));
+                        // Poster-only update; see enrichLibrary for why not updateMovieMetadata.
+                        batch.add(setMoviePoster({ path: movie.path, poster: overridePoster }));
                         logger.log('MetadataService', `Applying poster override for movie "${movie.title}"`);
                         continue;
                     }
@@ -278,7 +444,7 @@ export class MetadataService {
                 }
 
                 const localUri = await provider.downloadMoviePoster(best.id, best.posterUrl);
-                store.dispatch(updateMovieMetadata({ path: movie.path, providerId: best.id, source: provider.source, poster: localUri }));
+                batch.add(updateMovieMetadata({ path: movie.path, providerId: best.id, source: provider.source, poster: localUri }));
                 logger.log('MetadataService', `Movie "${searchTitle}" → ${provider.source} ID ${best.id}, poster cached at ${localUri}`);
             } catch (e) {
                 logger.warn('MetadataService', `Error enriching movie "${searchTitle}"`, e);
@@ -288,6 +454,8 @@ export class MetadataService {
             }
         }
 
+        // Apply the last partial batch before callers read the library back.
+        batch.flush();
         logger.log('MetadataService', 'enrichMovies complete');
     }
 
@@ -303,8 +471,9 @@ export class MetadataService {
         isCancelled: () => boolean = () => false,
     ): Promise<void> {
         logger.log('MetadataService', `enrichAudiobooks: ${audiobooks.length} audiobook(s) to process`);
+        const batch = this.createLibraryBatcher();
 
-        const overrides = store.getState().libraryReducer.mediaOverrides;
+        const overrides = librarySink.getState().libraryReducer.mediaOverrides;
 
         for (const audiobook of audiobooks) {
             if (isCancelled()) {
@@ -317,7 +486,7 @@ export class MetadataService {
                 const overrideCover = overrides[`audiobook:${audiobook.folderKey}`]?.poster;
                 if (overrideCover) {
                     if (new File(overrideCover).exists) {
-                        store.dispatch(updateAudiobookMetadata({ folderKey: audiobook.folderKey, poster: overrideCover }));
+                        batch.add(updateAudiobookMetadata({ folderKey: audiobook.folderKey, poster: overrideCover }));
                         logger.log('MetadataService', `Applying cover override for audiobook "${audiobook.title}"`);
                         continue;
                     }
@@ -344,7 +513,7 @@ export class MetadataService {
                 }
 
                 const localUri = await provider.downloadCover(best.id, best.coverUrl);
-                store.dispatch(updateAudiobookMetadata({
+                batch.add(updateAudiobookMetadata({
                     folderKey: audiobook.folderKey,
                     itunesId: best.id,
                     author: best.author,
@@ -359,7 +528,77 @@ export class MetadataService {
             }
         }
 
+        // Apply the last partial batch before callers read the library back.
+        batch.flush();
         logger.log('MetadataService', 'enrichAudiobooks complete');
+    }
+
+    /**
+     * Fetch the title, channel and thumbnail of Personal videos that have a YouTube id, from
+     * YouTube's keyless oEmbed endpoint and thumbnail host ({@link fetchYoutubeOEmbed},
+     * {@link downloadYoutubeThumbnail}).
+     *
+     * Only missing data is fetched: the oEmbed request is skipped when `resolvedTitle` and
+     * `channel` are both set (from an info.json sidecar or an earlier lookup), the thumbnail
+     * when the video already has a cached poster or the user set a poster override.  Videos
+     * without a YouTube id are counted but left alone.  Callers decide whether online lookups
+     * are allowed (`enablePosterFetching`).
+     */
+    async enrichPersonal(
+        personal: IPersonalVideo[],
+        progress: { done: number },
+        dispatchProgress: () => void,
+        isCancelled: () => boolean = () => false,
+    ): Promise<void> {
+        logger.log('MetadataService', `enrichPersonal: ${personal.length} video(s) to process`);
+        const batch = this.createLibraryBatcher();
+
+        const overrides = librarySink.getState().libraryReducer.mediaOverrides;
+
+        for (const video of personal) {
+            if (isCancelled()) {
+                logger.log('MetadataService', 'enrichPersonal: cancelled');
+                break;
+            }
+            try {
+                const youtubeId = video.youtubeId;
+                if (!youtubeId) continue;
+
+                const update: { path: string; resolvedTitle?: string; channel?: string; poster?: string } = { path: video.path };
+
+                if (!(video.resolvedTitle && video.channel)) {
+                    const info = await fetchYoutubeOEmbed(youtubeId);
+                    if (info) {
+                        if (!video.resolvedTitle) update.resolvedTitle = info.title;
+                        if (!video.channel && info.channel) update.channel = info.channel;
+                    }
+                }
+
+                const overridePoster = overrides[personalOverrideKey(video.parsedPath)]?.poster;
+                const hasOverridePoster = !!overridePoster && new File(overridePoster).exists;
+                const hasCachedPoster = !!video.poster && new File(video.poster).exists;
+                if (!hasOverridePoster && !hasCachedPoster && !isCancelled()) {
+                    const poster = await downloadYoutubeThumbnail(youtubeId);
+                    if (poster) update.poster = poster;
+                }
+
+                if (update.resolvedTitle !== undefined || update.channel !== undefined || update.poster !== undefined) {
+                    batch.add(updatePersonalMetadata(update));
+                    logger.log('MetadataService', `Personal video "${video.title}" → YouTube ${youtubeId}${update.resolvedTitle ? `, title "${update.resolvedTitle}"` : ''}${update.poster ? `, thumbnail cached at ${update.poster}` : ''}`);
+                } else {
+                    logger.log('MetadataService', `Personal video "${video.title}" – nothing new from YouTube (${youtubeId})`);
+                }
+            } catch (e) {
+                logger.warn('MetadataService', `Error enriching personal video "${video.title}"`, e);
+            } finally {
+                progress.done++;
+                dispatchProgress();
+            }
+        }
+
+        // Apply the last partial batch before callers read the library back.
+        batch.flush();
+        logger.log('MetadataService', 'enrichPersonal complete');
     }
 
     /**
@@ -377,8 +616,9 @@ export class MetadataService {
         isCancelled: () => boolean = () => false,
     ): Promise<void> {
         logger.log('MetadataService', 'enrichEpisodes: starting episode metadata enrichment');
+        const batch = this.createLibraryBatcher();
 
-        for (const [showName, show] of Object.entries(library) as Array<[string, IMediaShow]>) {
+        for (const [showName, show] of Object.entries(library) as [string, IMediaShow][]) {
             if (isCancelled()) {
                 logger.log('MetadataService', 'enrichEpisodes: cancelled');
                 break;
@@ -394,7 +634,7 @@ export class MetadataService {
                 (a, b) => (a[1] as IMediaSeason).seasonNumber - (b[1] as IMediaSeason).seasonNumber,
             );
 
-            for (const [seasonKey, season] of sortedSeasons as Array<[string, IMediaSeason]>) {
+            for (const [seasonKey, season] of sortedSeasons as [string, IMediaSeason][]) {
                 if (isCancelled()) break;
                 try {
                     const providerEpisodes = await provider.fetchSeasonEpisodes(showProviderId, season.seasonNumber);
@@ -441,7 +681,7 @@ export class MetadataService {
                     }
 
                     if (Object.keys(episodeUpdates).length > 0) {
-                        store.dispatch(updateSeasonEpisodeMetadata({ showName, seasonKey, episodeUpdates }));
+                        batch.add(updateSeasonEpisodeMetadata({ showName, seasonKey, episodeUpdates }));
                         logger.log('MetadataService', `"${showName}" S${season.seasonNumber}: updated ${Object.keys(episodeUpdates).length} episode(s) via ${provider.source}`);
                     }
                 } catch (e) {
@@ -453,6 +693,8 @@ export class MetadataService {
             }
         }
 
+        // Apply the last partial batch before callers read the library back.
+        batch.flush();
         logger.log('MetadataService', 'enrichEpisodes complete');
     }
 
@@ -468,7 +710,7 @@ export class MetadataService {
      * @param source     Which provider resolved the match. Defaults to 'tmdb'.
      */
     async rematchSingleShow(showName: string, providerId: string, source: dataSources = 'tmdb'): Promise<void> {
-        const settings = store.getState().settingsReducer;
+        const settings = librarySink.getState().settingsReducer;
         const fetchNames = settings.fetchEpisodeNames ?? true;
         const fetchThumbnails = settings.fetchEpisodeThumbnails ?? true;
         if (!fetchNames && !fetchThumbnails) return;
@@ -488,10 +730,10 @@ export class MetadataService {
         }
 
         // Clear stale episode data from the previous match.
-        store.dispatch(clearShowEpisodeMetadata(showName));
+        librarySink.dispatch(clearShowEpisodeMetadata(showName));
 
         // Read the library after the clear so episodes have a blank slate.
-        const library = store.getState().libraryReducer.mediaLibrary;
+        const library = librarySink.getState().libraryReducer.mediaLibrary;
         const show = library[showName];
         if (!show) return;
 
@@ -530,7 +772,7 @@ export class MetadataService {
      * multiple do, the alphabetically first key is used for determinism.
      */
     private deduplicateByFuzzyName(): void {
-        const library = store.getState().libraryReducer.mediaLibrary;
+        const library = librarySink.getState().libraryReducer.mediaLibrary;
 
         // Group library keys by their normalised fuzzy key.
         const byFuzzyKey = new Map<string, string[]>();
@@ -556,7 +798,7 @@ export class MetadataService {
                 'MetadataService',
                 `Deduplicating by fuzzy name "${fk}": keeping "${keepKey}", merging [${removeKeys.map((k) => `"${k}"`).join(', ')}]`,
             );
-            store.dispatch(mergeDuplicateShows({ keepKey, removeKeys }));
+            librarySink.dispatch(mergeDuplicateShows({ keepKey, removeKeys }));
         }
     }
 
@@ -568,11 +810,11 @@ export class MetadataService {
      * Checks both TMDB and TVDB IDs independently.
      */
     private deduplicateByProviderIds(): void {
-        const library = store.getState().libraryReducer.mediaLibrary;
+        const library = librarySink.getState().libraryReducer.mediaLibrary;
 
         for (const idField of ['tmdb', 'tvdb'] as const) {
             const byId = new Map<string, string[]>();
-            for (const [showKey, show] of Object.entries(library) as Array<[string, IMediaShow]>) {
+            for (const [showKey, show] of Object.entries(library) as [string, IMediaShow][]) {
                 const id = show.ids[idField];
                 if (!id) continue;
                 const group = byId.get(id);
@@ -592,7 +834,7 @@ export class MetadataService {
                     'MetadataService',
                     `Deduplicating by ${idField} ID ${id}: keeping "${keepKey}", merging [${removeKeys.map((k) => `"${k}"`).join(', ')}]`,
                 );
-                store.dispatch(mergeDuplicateShows({ keepKey, removeKeys }));
+                librarySink.dispatch(mergeDuplicateShows({ keepKey, removeKeys }));
             }
         }
     }

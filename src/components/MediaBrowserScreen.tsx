@@ -1,24 +1,36 @@
-import { Alert, BackHandler, StyleSheet, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { Alert, Modal, StyleSheet, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { openMediaInExternalApp } from '@/scripts/openMedia';
 import { ThemedText } from '@/components/ThemedText';
 import { ThemedView } from '@/components/ThemedView';
-import { useThemeColor } from '@/hooks/useThemeColor';
 import { File } from 'expo-file-system';
+import { Image } from 'expo-image';
 import type { VideoThumbnail } from 'expo-video';
-import { Link, router } from 'expo-router';
-import { useEffect, useMemo, useCallback, useState, useRef } from 'react';
+import { Link, Stack, router } from 'expo-router';
+import { useRoute } from '@react-navigation/native';
+import { useEffect, useMemo, useCallback, useRef, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { selectMediaSources, selectMediaStructure, selectViewScale, selectViewOrientation, selectSortOrder } from '@/store/settingsReducer';
-import { clearEpisodeMetadata, clearMovieMetadata, clearMediaOverride, clearShowMetadata, setMediaOverride, setEpisodeLastOpened, setMovieLastOpened, setAudiobookLastOpened, getShowLastOpened, getSeasonLastOpened, getShowFirstDetected, getSeasonFirstDetected } from '@/store/libraryReducer';
-import { selectMediaLibrary, selectMovies, selectAudiobooks, selectIsScanning, selectMediaOverrides, selectScanProgress } from '@/store/libraryReducer';
-import { MetadataService } from '@/scripts/MetadataService';
+import { selectMediaSources, selectMediaStructure, selectViewScale, selectViewOrientation, selectSortOrder, selectAudiobookPlayer, selectVideoPlayer, selectPersonalLayout } from '@/store/settingsReducer';
+import { clearEpisodeMetadata, clearMovieMetadata, clearPersonalMetadata, clearMediaOverride, clearShowMetadata, setMediaOverride, markWatched, markUnwatched, getShowWatchKeys, getSeasonWatchKeys, getAudiobookWatchKeys, setEpisodeLastOpened, setMovieLastOpened, setPersonalLastOpened, setAudiobookLastOpened, getShowLastOpened, getSeasonLastOpened, getShowFirstDetected, getSeasonFirstDetected, selectMediaLibrary, selectMovies, selectAudiobooks, selectPersonal, selectPersonalFolderPosters, selectMediaOverrides } from '@/store/libraryReducer';
+import { selectIsScanning, selectScanProgress } from '@/store/scanReducer';
 import { store } from '@/store/store';
-import { FlashList, FlashListRef } from '@shopify/flash-list';
-import { IMediaObject, thumbnailCache } from '@/scripts/FileScanner';
-import type { IMediaLibrary, IMediaAudiobook } from '@/store/libraryReducer';
-import type { IMediaOverride } from '@/store/libraryReducer';
-import type { viewTypes, sortOrders } from '@/store/settingsReducer';
+import { FlashList } from '@shopify/flash-list';
+import { FileScanner } from '@/scripts/FileScanner';
+import { AudiobookPlayer } from '@/scripts/AudiobookPlayer';
+import { showDisplayLabel, episodeDisplayLabel, movieDisplayLabel } from '@/scripts/mediaLabels';
+import { resumePosition } from '@/scripts/videoProgress';
+import { formatClock } from '@/utils/formatClock';
+import { thumbnailCache } from '@/scripts/thumbnailCache';
+import { useThumbnailVersion } from '@/hooks/useThumbnailVersion';
+import { useGridImageHeight } from '@/hooks/useGridImageHeight';
+import { audioPartFiles } from '@/scripts/libraryUtils';
+import { personalDisplayTitle, personalOverrideKey, personalWatchKeys } from '@/scripts/personalLibrary';
+import type { IPersonalVideo } from '@/scripts/personalLibrary';
+import { personalBrowseLevel, personalSortKey } from '@/scripts/personalBrowse';
+import type { IMediaObject } from '@/scripts/libraryUtils';
+import type { IMediaLibrary, IMediaAudiobook, IMediaOverride } from '@/store/libraryReducer';
+import type { viewTypes, sortOrders, personalLayouts } from '@/store/settingsReducer';
+import type { EditItemType } from '@/hooks/useEditTarget';
 import { logger } from '@/scripts/Logger';
 import { useEditMode } from '@/contexts/EditModeContext';
 import { PosterBox } from '@/components/ui/PosterBox';
@@ -27,19 +39,22 @@ import { LANDSCAPE_MAX_COLUMNS, LANDSCAPE_MIN_COLUMNS, PORTRAIT_MAX_COLUMNS, POR
 
 // ── Navigation types ─────────────────────────────────────────────────────────
 
-type NavLevel = {
+/** One folder level of the browser hierarchy (a show, a season, a multi-part audiobook, or a Personal folder). */
+export type NavLevel = {
   label: string;
   showName?: string;
   seasonKey?: string;
   /** Set when navigating into a multi-part audiobook to list its files. */
   audiobookKey?: string;
+  /** Set when navigating into a Personal folder: its folder key (`folderPath.join('/')`). */
+  personalFolder?: string;
 };
 
 type ThumbnailSource = VideoThumbnail | string;
 
 type DisplayItem =
-  | { kind: 'folder'; label: string; sortKey?: string; lastOpened?: number; firstDetected?: number; key: string; thumbnailUri?: ThumbnailSource; posterUri?: string; onPress: () => void; mediaType: 'show' | 'season' | 'audiobook'; count?: number }
-  | { kind: 'file'; label: string; sortKey?: string; lastOpened?: number; firstDetected?: number; key: string; thumbnailUri?: ThumbnailSource; posterUri?: string; mediaObject: IMediaObject; mediaType: 'movie' | 'episode' | 'audiobook' };
+  | { kind: 'folder'; label: string; sortKey?: string; lastOpened?: number; firstDetected?: number; key: string; thumbnailUri?: ThumbnailSource; posterUri?: string; onPress: () => void; mediaType: 'show' | 'season' | 'audiobook' | 'personalFolder'; count?: number; /** What `count` counts, singular (default "episode"). */ countNoun?: string; /** Watch keys of the files below this folder (resolved lazily; drives its tick and bulk toggle). */ watchKeys: () => readonly string[]; /** The audiobook a root multi-part entry stands for (drives its progress bar). */ audiobook?: IMediaAudiobook }
+  | { kind: 'file'; label: string; sortKey?: string; lastOpened?: number; firstDetected?: number; key: string; thumbnailUri?: ThumbnailSource; posterUri?: string; mediaObject: IMediaObject; mediaType: 'movie' | 'episode' | 'audiobook' | 'personal'; /** Secondary line under the label (a Personal video's channel). */ subtitle?: string; /** 1-based position in `audioPartFiles` of an audiobook part row (absent on a root single-file book). */ partNumber?: number; /** The audiobook this file belongs to (set for every audiobook file; the in-app player and progress bar use it). */ audiobook?: IMediaAudiobook };
 
 // ── Helper: pick a representative thumbnail for a show folder ─────────────────
 
@@ -59,11 +74,6 @@ function pickShowThumbnail(
 }
 
 // ── Helper: build items to display from library + nav state ──────────────────
-
-/** Returns the effective display label for a show, applying overrides if present. */
-function showDisplayLabel(showName: string, overrides: { [key: string]: IMediaOverride }): string {
-  return overrides[`show:${showName}`]?.title ?? showName;
-}
 
 /** Returns the effective sort key for a show (sortTitle > title > showName). */
 function showSortKey(showName: string, overrides: { [key: string]: IMediaOverride }): string {
@@ -145,22 +155,6 @@ function applySortOrder(items: DisplayItem[], sortOrder: sortOrders): DisplayIte
   }
 }
 
-/** Returns the effective display label for an episode, applying overrides to the title portion. */
-function episodeDisplayLabel(ep: IMediaObject, overrides: { [key: string]: IMediaOverride }, prefix: string): string {
-  const override = overrides[`episode:${ep.parsedPath}`];
-  // Priority: user override > provider-resolved title > scanned (local) title
-  const title = override?.title ?? ep.resolvedTitle ?? ep.title;
-  if (prefix) {
-    return title ? `${prefix} - ${title}` : prefix;
-  }
-  return title || ep.filename;
-}
-
-/** Returns the effective display label for a movie, applying overrides if present. */
-function movieDisplayLabel(movie: IMediaObject, overrides: { [key: string]: IMediaOverride }): string {
-  return overrides[`movie:${movie.parsedPath}`]?.title ?? movie.title ?? movie.filename;
-}
-
 /** Returns the effective poster URI for an episode: user override > provider-resolved still > none. */
 function getEpisodePosterUri(ep: IMediaObject, overrides: { [key: string]: IMediaOverride }): string | undefined {
   return overrides[`episode:${ep.parsedPath}`]?.poster || ep.resolvedThumbnail || undefined;
@@ -210,7 +204,8 @@ function buildAudiobookRootItems(
       const label = audiobookDisplayLabel(audiobook, overrides);
       const sortKey = audiobookSortKey(audiobook, overrides);
       const posterUri = overrides[`audiobook:${audiobook.folderKey}`]?.poster || audiobook.poster || undefined;
-      if (audiobook.files.length > 1) {
+      const files = audioPartFiles(audiobook.files);
+      if (files.length > 1) {
         return {
           kind: 'folder' as const,
           label,
@@ -221,7 +216,9 @@ function buildAudiobookRootItems(
           posterUri,
           onPress: () => navigateInto({ label, audiobookKey: audiobook.folderKey }),
           mediaType: 'audiobook' as const,
-          count: audiobook.files.length,
+          count: files.length,
+          watchKeys: () => getAudiobookWatchKeys(audiobook),
+          audiobook,
         };
       }
       return {
@@ -232,8 +229,9 @@ function buildAudiobookRootItems(
         firstDetected: audiobook.firstDetected,
         key: `audiobook:${audiobook.folderKey}`,
         posterUri,
-        mediaObject: makeAudiobookFileObject(audiobook.files[0] ?? { path: audiobook.path, parsedPath: audiobook.path, filename: audiobook.title }),
+        mediaObject: makeAudiobookFileObject(files[0] ?? { path: audiobook.path, parsedPath: audiobook.path, filename: audiobook.title }),
         mediaType: 'audiobook' as const,
+        audiobook,
       };
     });
 }
@@ -249,29 +247,30 @@ function buildDisplayItems(
   movies: IMediaObject[],
   audiobooks: IMediaAudiobook[],
   viewType: viewTypes,
-  navStack: NavLevel[],
+  location: NavLevel | undefined,
   overrides: { [key: string]: IMediaOverride },
   navigateInto: (entry: NavLevel) => void,
   sortOrder: sortOrders,
 ): DisplayItem[] {
   // Inside a multi-part audiobook: list its files as openable items.
-  const audiobookLevel = navStack.find((n) => n.audiobookKey);
-  if (audiobookLevel) {
-    const audiobook = audiobooks.find((a) => a.folderKey === audiobookLevel.audiobookKey);
+  if (location?.audiobookKey) {
+    const audiobook = audiobooks.find((a) => a.folderKey === location.audiobookKey);
     if (!audiobook) return [];
-    return audiobook.files.map((file) => ({
+    return audioPartFiles(audiobook.files).map((file, index) => ({
       kind: 'file' as const,
       label: file.filename.replace(/\.[^.]+$/, '').replace(/[\._]+/g, ' ').trim() || file.filename,
       key: file.path,
       mediaObject: makeAudiobookFileObject(file),
       mediaType: 'audiobook' as const,
+      partNumber: index + 1,
+      audiobook,
     }));
   }
 
-  const baseItems = buildBaseDisplayItems(library, movies, viewType, navStack, overrides, navigateInto, sortOrder);
+  const baseItems = buildBaseDisplayItems(library, movies, viewType, location, overrides, navigateInto, sortOrder);
 
   // Audiobooks only appear at the root level (they have no viewType hierarchy).
-  if (navStack.length === 0 && audiobooks.length > 0) {
+  if (!location && audiobooks.length > 0) {
     const audiobookItems = buildAudiobookRootItems(audiobooks, overrides, navigateInto);
     return applySortOrder([...baseItems, ...audiobookItems], sortOrder);
   }
@@ -282,7 +281,7 @@ function buildBaseDisplayItems(
   library: IMediaLibrary,
   movies: IMediaObject[],
   viewType: viewTypes,
-  navStack: NavLevel[],
+  location: NavLevel | undefined,
   overrides: { [key: string]: IMediaOverride },
   navigateInto: (entry: NavLevel) => void,
   sortOrder: sortOrders,
@@ -341,7 +340,7 @@ function buildBaseDisplayItems(
     }
 
     case 'show': {
-      if (navStack.length === 0) {
+      if (!location) {
         // Root: one folder per show + movie files, all sorted together by sort key
         const showFolders: DisplayItem[] = Object.keys(library)
           .filter((showName) => !overrides[`show:${showName}`]?.hidden)
@@ -363,6 +362,7 @@ function buildBaseDisplayItems(
               onPress: () => navigateInto({ label: showName, showName }),
               mediaType: 'show' as const,
               count: episodeCount,
+              watchKeys: () => getShowWatchKeys(show, overrides),
             };
           });
         const movieItems: DisplayItem[] = movies
@@ -383,7 +383,7 @@ function buildBaseDisplayItems(
         return applySortOrder([...showFolders, ...movieItems], sortOrder);
       }
       // Inside a show: all episodes from every season
-      const show = library[navStack[0].showName!];
+      const show = library[location.showName!];
       if (!show) return [];
       const items: DisplayItem[] = [];
       const sortedSeasons = Object.values(show.seasons).sort((a, b) => a.seasonNumber - b.seasonNumber);
@@ -409,7 +409,7 @@ function buildBaseDisplayItems(
     }
 
     case 'show+season': {
-      if (navStack.length === 0) {
+      if (!location) {
         // Root: one folder per show+season combination + movie files, all sorted together by sort key
         const showSeasonItems: DisplayItem[] = [];
         for (const [showName, show] of Object.entries(library)) {
@@ -433,6 +433,7 @@ function buildBaseDisplayItems(
               onPress: () => navigateInto({ label, showName, seasonKey }),
               mediaType: 'season',
               count: Object.keys(season.episodes).length,
+              watchKeys: () => getSeasonWatchKeys(season, overrides),
             });
           }
         }
@@ -454,7 +455,7 @@ function buildBaseDisplayItems(
         return applySortOrder([...showSeasonItems, ...movieItems], sortOrder);
       }
       // Inside a show+season folder: episodes of that season
-      const { showName, seasonKey } = navStack[0];
+      const { showName, seasonKey } = location;
       const season = library[showName!]?.seasons[seasonKey!];
       if (!season) return [];
       return Object.values(season.episodes)
@@ -476,7 +477,7 @@ function buildBaseDisplayItems(
 
     case 'show/season':
     default: {
-      if (navStack.length === 0) {
+      if (!location) {
         // Root: one folder per show + movie files, all sorted together by sort key
         const showFolders: DisplayItem[] = Object.keys(library)
           .filter((showName) => !overrides[`show:${showName}`]?.hidden)
@@ -495,6 +496,7 @@ function buildBaseDisplayItems(
               (sum, season) => sum + Object.keys(season.episodes).length,
               0,
             ),
+            watchKeys: () => getShowWatchKeys(library[showName], overrides),
           }));
         const movieItems: DisplayItem[] = movies
           .filter((movie) => !overrides[`movie:${movie.parsedPath}`]?.hidden)
@@ -513,9 +515,9 @@ function buildBaseDisplayItems(
         // Interleave shows and movies, ordered by the user's chosen "Sorting" appearance setting.
         return applySortOrder([...showFolders, ...movieItems], sortOrder);
       }
-      if (navStack.length === 1) {
+      if (!location.seasonKey) {
         // Inside a show: one folder per season
-        const show = library[navStack[0].showName!];
+        const show = library[location.showName!];
         if (!show) return [];
         return Object.entries(show.seasons)
           .sort((a, b) => a[1].seasonNumber - b[1].seasonNumber)
@@ -528,22 +530,22 @@ function buildBaseDisplayItems(
               kind: 'folder' as const,
               label,
               key: seasonKey,
-              posterUri: overrides[`show:${navStack[0].showName!}`]?.poster || show.poster || undefined,
+              posterUri: overrides[`show:${location.showName!}`]?.poster || show.poster || undefined,
               thumbnailUri: firstEpThumb,
               onPress: () =>
                 navigateInto({
                   label,
-                  showName: navStack[0].showName,
+                  showName: location.showName,
                   seasonKey,
                 }),
               mediaType: 'season' as const,
               count: Object.keys(season.episodes).length,
+              watchKeys: () => getSeasonWatchKeys(season, overrides),
             };
           });
       }
       // Inside a season: episodes
-      const show = library[navStack[0].showName!];
-      const season = show?.seasons[navStack[1].seasonKey!];
+      const season = library[location.showName!]?.seasons[location.seasonKey];
       if (!season) return [];
       return Object.values(season.episodes)
         .sort((a, b) => compareEpisodes(a, b, overrides))
@@ -564,10 +566,71 @@ function buildBaseDisplayItems(
   }
 }
 
+/**
+ * Display items for the Personal section: in the folders layout the child folders and videos at
+ * the location's folder, in the flat layout every video. Sorted together by the "Sorting"
+ * appearance setting, like shows and movies at the library root.
+ */
+function buildPersonalDisplayItems(
+  personal: IPersonalVideo[],
+  folderPosters: { [folderKey: string]: string },
+  layout: personalLayouts,
+  location: NavLevel | undefined,
+  overrides: { [key: string]: IMediaOverride },
+  navigateInto: (entry: NavLevel) => void,
+  sortOrder: sortOrders,
+): DisplayItem[] {
+  const level = personalBrowseLevel(personal, layout, location?.personalFolder, overrides);
+  const folderItems: DisplayItem[] = level.folders.map((folder) => {
+    // The folder's own image (folder.jpg etc.) wins; otherwise borrow the first video's.
+    let posterUri: string | undefined = folderPosters[folder.folderKey] || undefined;
+    let thumbnailUri: ThumbnailSource | undefined;
+    for (const video of folder.videos) {
+      posterUri ??= overrides[personalOverrideKey(video.parsedPath)]?.poster || video.poster || undefined;
+      thumbnailUri ??= thumbnailCache.get(video.path);
+      if (posterUri && thumbnailUri) break;
+    }
+    return {
+      kind: 'folder' as const,
+      label: folder.name,
+      lastOpened: folder.lastOpened,
+      firstDetected: folder.firstDetected,
+      key: `personalFolder:${folder.folderKey}`,
+      posterUri,
+      thumbnailUri,
+      onPress: () => navigateInto({ label: folder.name, personalFolder: folder.folderKey }),
+      mediaType: 'personalFolder' as const,
+      count: folder.videos.length,
+      countNoun: 'video',
+      watchKeys: () => personalWatchKeys(folder.videos, '', overrides),
+    };
+  });
+  const videoItems: DisplayItem[] = level.videos.map((video) => ({
+    kind: 'file' as const,
+    label: personalDisplayTitle(video, overrides),
+    sortKey: personalSortKey(video, overrides),
+    subtitle: video.channel || undefined,
+    lastOpened: video.lastOpened,
+    firstDetected: video.firstDetected,
+    key: video.path,
+    thumbnailUri: thumbnailCache.get(video.path),
+    posterUri: overrides[personalOverrideKey(video.parsedPath)]?.poster || video.poster || undefined,
+    mediaObject: video,
+    mediaType: 'personal' as const,
+  }));
+  return applySortOrder([...folderItems, ...videoItems], sortOrder);
+}
+
 // ── Screen ───────────────────────────────────────────────────────────────────
 
-/** Serialises a nav stack into a stable string key used to save/restore scroll offsets. */
-const navStackKey = (stack: NavLevel[]) => stack.map((n) => n.label).join('/');
+/** Stable empty collections, so filtered-out media types keep a constant identity across
+ *  renders instead of handing the `displayItems` memo a fresh `{}`/`[]` every time. */
+const EMPTY_LIBRARY: IMediaLibrary = {};
+const EMPTY_MOVIES: IMediaObject[] = [];
+const EMPTY_AUDIOBOOKS: IMediaAudiobook[] = [];
+const EMPTY_PERSONAL: IPersonalVideo[] = [];
+const EMPTY_SELECTION: Set<string> = new Set();
+const EMPTY_GRID_IMAGES: (ThumbnailSource | undefined)[] = [];
 
 const CARD_GAP = 8;
 /** Portrait mode: minimum number of grid columns shown at the lowest viewScale. */
@@ -598,127 +661,118 @@ const PROGRESS_COLOR_THUMBNAILS = '#4CAF50';
 /** Progress bar colour used during the TMDB metadata enrichment phase. */
 const PROGRESS_COLOR_ENRICHING = '#2196F3';
 
-export type MediaFilter = 'all' | 'tv' | 'movies' | 'audiobooks';
+export type MediaFilter = 'all' | 'tv' | 'movies' | 'audiobooks' | 'personal';
+
+/** A folder screen's place in the hierarchy: the level it shows plus its header title
+ *  (the labels of every level above it, e.g. "Show › Season 1"). */
+export type BrowseLocation = NavLevel & { title: string };
+
+/** The `folder` route of each media section's stack (see `src/app/(drawer)/<section>/`). */
+const FOLDER_ROUTES = {
+  all: '/folder',
+  tv: '/tv/folder',
+  movies: '/movies/folder',
+  audiobooks: '/audiobooks/folder',
+  personal: '/personal/folder',
+} as const satisfies Record<MediaFilter, string>;
 
 interface MediaBrowserScreenProps {
   mediaFilter: MediaFilter;
+  /** The folder being shown; omitted for the section's root screen. */
+  location?: BrowseLocation;
 }
 
-export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
+/**
+ * One level of a media section. Each folder level is its own screen in the section's
+ * native stack, so the levels above it stay mounted underneath (scroll position intact)
+ * and back navigation is handled by the navigator.
+ */
+export function MediaBrowserScreen({ mediaFilter, location }: MediaBrowserScreenProps) {
   const mediaSources = useSelector(selectMediaSources);
   const viewType = useSelector(selectMediaStructure);
   const viewScale = useSelector(selectViewScale);
   const viewOrientation = useSelector(selectViewOrientation);
   const sortOrder = useSelector(selectSortOrder);
+  const audiobookPlayer = useSelector(selectAudiobookPlayer);
+  const videoPlayer = useSelector(selectVideoPlayer);
   const allLibrary = useSelector(selectMediaLibrary);
   const allMovies = useSelector(selectMovies);
   const allAudiobooks = useSelector(selectAudiobooks);
+  const allPersonal = useSelector(selectPersonal);
+  const personalFolderPosters = useSelector(selectPersonalFolderPosters);
+  const personalLayout = useSelector(selectPersonalLayout);
   const mediaOverrides = useSelector(selectMediaOverrides);
 
   const dispatch = useDispatch();
-  const { editMode, selectedItems, toggleItemSelection, clearItemSelection } = useEditMode();
+  const { editMode, selectedItems: contextSelection, selectionOwner, toggleItemSelection: toggleOwnedSelection, clearItemSelection: clearOwnedSelection } = useEditMode();
+  // The edit-mode selection is app-wide but belongs to the screen that made it. Every folder
+  // level stays mounted under the one on top, so each level must treat a selection owned by
+  // another route as empty, or a parent would show (and act on) items picked in a child.
+  const routeKey = useRoute().key;
+  const selectedItems = selectionOwner === routeKey ? contextSelection : EMPTY_SELECTION;
+  const toggleItemSelection = useCallback((key: string) => toggleOwnedSelection(key, routeKey), [toggleOwnedSelection, routeKey]);
+  const clearItemSelection = useCallback(() => clearOwnedSelection(routeKey), [clearOwnedSelection, routeKey]);
+  // Drop our selection when this screen is popped so it can't linger for an unmounted owner.
+  useEffect(() => () => clearOwnedSelection(routeKey), [clearOwnedSelection, routeKey]);
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const backButtonBorderColor = useThemeColor(
-    { light: 'rgba(0,0,0,0.12)', dark: 'rgba(255,255,255,0.18)' },
-    'text',
-  );
-  const backButtonBackgroundColor = useThemeColor(
-    { light: 'rgba(0,0,0,0.04)', dark: 'rgba(255,255,255,0.08)' },
-    'background',
-  );
 
   const isScanning = useSelector(selectIsScanning);
   const scanProgress = useSelector(selectScanProgress);
+  const thumbnailVersion = useThumbnailVersion();
 
   const handleCancelScan = useCallback(() => {
-    import('@/scripts/FileScanner').then(({ FileScanner }) => {
-      FileScanner.getInstance().cancelScan();
-    }).catch((e) => {
-      logger.warn('MediaBrowserScreen', 'Failed to request scan cancellation', e);
-    });
+    FileScanner.getInstance().cancelScan();
   }, []);
 
-  // Apply filter
-  const mediaLibrary: IMediaLibrary = (mediaFilter === 'movies' || mediaFilter === 'audiobooks') ? {} : allLibrary;
-  const movies: IMediaObject[] = (mediaFilter === 'tv' || mediaFilter === 'audiobooks') ? [] : allMovies;
-  // Audiobooks appear on the dedicated Audiobooks page and on Home (all).
-  const audiobooks: IMediaAudiobook[] = (mediaFilter === 'all' || mediaFilter === 'audiobooks') ? allAudiobooks : [];
+  // Shows/movies/audiobooks whose source was unreachable during the last scan (e.g. a
+  // disconnected storage device) are kept in Redux with their metadata intact but marked
+  // `unavailable`, so they must be excluded here rather than deleted. Preserve identity
+  // when nothing is unavailable so this doesn't churn the memos below on every render.
+  const visibleLibrary: IMediaLibrary = useMemo(() => {
+    const hiddenNames = Object.keys(allLibrary).filter((name) => allLibrary[name].unavailable);
+    if (hiddenNames.length === 0) return allLibrary;
+    const filtered: IMediaLibrary = { ...allLibrary };
+    for (const name of hiddenNames) delete filtered[name];
+    return filtered;
+  }, [allLibrary]);
+  const visibleMovies: IMediaObject[] = useMemo(
+    () => (allMovies.some((m) => m.unavailable) ? allMovies.filter((m) => !m.unavailable) : allMovies),
+    [allMovies],
+  );
+  const visibleAudiobooks: IMediaAudiobook[] = useMemo(
+    () => (allAudiobooks.some((a) => a.unavailable) ? allAudiobooks.filter((a) => !a.unavailable) : allAudiobooks),
+    [allAudiobooks],
+  );
 
-  const [navStack, setNavStack] = useState<NavLevel[]>([]);
+  // Apply filter. These are memoised because they feed the `displayItems` memo, which in
+  // turn is FlashList's `data`: rebuilding the empty literals on every render would hand
+  // FlashList a fresh array identity each time and make it re-run layout (which discards
+  // any scroll position we just restored).
+  const mediaLibrary: IMediaLibrary = (mediaFilter === 'movies' || mediaFilter === 'audiobooks' || mediaFilter === 'personal') ? EMPTY_LIBRARY : visibleLibrary;
+  const movies: IMediaObject[] = (mediaFilter === 'tv' || mediaFilter === 'audiobooks' || mediaFilter === 'personal') ? EMPTY_MOVIES : visibleMovies;
+  // Audiobooks appear on the dedicated Audiobooks page and on the Library (all) page.
+  const audiobooks: IMediaAudiobook[] = (mediaFilter === 'all' || mediaFilter === 'audiobooks') ? visibleAudiobooks : EMPTY_AUDIOBOOKS;
+  // Personal videos appear only on the Personal page, never on the Library (all) page. The
+  // unavailable/hidden ones are filtered when the display items are built.
+  const personal: IPersonalVideo[] = mediaFilter === 'personal' ? allPersonal : EMPTY_PERSONAL;
+
   const [pressedKey, setPressedKey] = useState<string | null>(null);
-
-  // Ref to the FlashList so we can programmatically scroll it.
-  const flashListRef = useRef<FlashListRef<DisplayItem>>(null);
-  // Tracks the most recent scroll offset without causing re-renders.
-  const currentScrollOffset = useRef(0);
-  // Persists the scroll offset for each nav level, keyed by serialised stack path.
-  const savedScrollOffsets = useRef<Map<string, number>>(new Map());
-
-  // Reset navigation and saved offsets when viewType changes.
-  useEffect(() => {
-    savedScrollOffsets.current.clear();
-    setNavStack([]);
-  }, [viewType]);
 
   const navigateInto = useCallback((entry: NavLevel) => {
     logger.log('MediaBrowserScreen', `Navigate into: ${entry.label} (showName=${entry.showName ?? '-'}, seasonKey=${entry.seasonKey ?? '-'})`);
     clearItemSelection();
-    setNavStack((prev: NavLevel[]) => {
-      // Save the scroll position for the level we are leaving.
-      savedScrollOffsets.current.set(navStackKey(prev), currentScrollOffset.current);
-      return [...prev, entry];
-    });
-  }, [clearItemSelection]);
-
-  const navigateBack = useCallback(() => {
-    logger.log('MediaBrowserScreen', 'Navigate back');
-    setNavStack((prev: NavLevel[]) => prev.slice(0, -1));
-  }, []);
-
-  // After the nav stack changes, scroll to the appropriate position:
-  // - going deeper → reset to top (offset 0)
-  // - going shallower (back) → restore the saved offset for that level
-  // Navigation always moves exactly one level at a time (navigateInto pushes one entry,
-  // navigateBack pops one entry), so comparing lengths is sufficient to determine direction.
-  const prevNavStackLength = useRef(0);
-  useEffect(() => {
-    const list = flashListRef.current;
-    if (!list) return;
-    const goingDeeper = navStack.length > prevNavStackLength.current;
-    prevNavStackLength.current = navStack.length;
-    if (goingDeeper) {
-      currentScrollOffset.current = 0;
-      list.scrollToOffset({ offset: 0, animated: false });
-    } else {
-      // Restore the offset saved for this level. Because offsets are recorded
-      // in navigateInto at the moment the user leaves a level, the stored value
-      // always reflects exactly where the user was in that list—it cannot be
-      // stale within the same session.
-      const saved = savedScrollOffsets.current.get(navStackKey(navStack)) ?? 0;
-      currentScrollOffset.current = saved;
-      list.scrollToOffset({ offset: saved, animated: false });
-    }
-  }, [navStack]);
-
-  const handleScroll = useCallback(
-    (event: { nativeEvent: { contentOffset: { y: number } } }) => {
-      currentScrollOffset.current = event.nativeEvent.contentOffset.y;
-    },
-    [],
-  );
-
-  // Intercept the Android hardware back button to pop the nav stack when inside a folder.
-  useEffect(() => {
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (navStack.length > 0) {
-        navigateBack();
-        return true;
-      }
-      return false;
-    });
-    return () => subscription.remove();
-  }, [navStack, navigateBack]);
+    // Route params are strings, so leave unset fields out rather than passing undefined.
+    const params: Record<string, string> = {
+      label: entry.label,
+      title: location ? `${location.title} › ${entry.label}` : entry.label,
+    };
+    if (entry.showName !== undefined) params.showName = entry.showName;
+    if (entry.seasonKey !== undefined) params.seasonKey = entry.seasonKey;
+    if (entry.audiobookKey !== undefined) params.audiobookKey = entry.audiobookKey;
+    if (entry.personalFolder !== undefined) params.personalFolder = entry.personalFolder;
+    router.push({ pathname: FOLDER_ROUTES[mediaFilter], params });
+  }, [clearItemSelection, location, mediaFilter]);
 
   // Map viewScale (1-10) to number of grid columns based on current orientation.
   const isLandscape = screenWidth > screenHeight;
@@ -728,36 +782,41 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
   // In list mode use a single column; in poster mode use the scale-mapped column count.
   const numColumns = isListMode ? 1 : mapScaleToColumns(viewScale, minColumns, maxColumns);
   const cardWidth = (screenWidth - CARD_GAP * (numColumns + 1)) / numColumns;
-  // Poster card uses a 2:3 portrait ratio for posters; video thumbnails may render wider
-  // later in PosterBox if they are being shown instead of a portrait poster.
-  const thumbnailHeight = Math.round(cardWidth * 3 / 2);
   // List mode row height scales with viewScale (lower scale = taller rows, matching poster behaviour).
   const listRowHeight = mapScaleToListRowHeight(viewScale);
 
   const displayItems = useMemo(
-    () => buildDisplayItems(mediaLibrary, movies, audiobooks, viewType, navStack, mediaOverrides, navigateInto, sortOrder),
-    // scanProgress.thumbnailsDone is included so the memo re-runs each time a
-    // thumbnail is added to thumbnailCache during the thumbnail generation phase.
+    () => mediaFilter === 'personal'
+      ? buildPersonalDisplayItems(personal, personalFolderPosters, personalLayout, location, mediaOverrides, navigateInto, sortOrder)
+      : buildDisplayItems(mediaLibrary, movies, audiobooks, viewType, location, mediaOverrides, navigateInto, sortOrder),
+    // thumbnailVersion changes (rate-limited) when thumbnailCache gains or loses entries.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mediaLibrary, movies, audiobooks, viewType, navStack, mediaOverrides, navigateInto, scanProgress.thumbnailsDone, sortOrder],
+    [mediaFilter, mediaLibrary, movies, audiobooks, personal, personalFolderPosters, personalLayout, viewType, location, mediaOverrides, navigateInto, thumbnailVersion, sortOrder],
   );
 
-  const hasLibraryContent = Object.keys(mediaLibrary).length > 0 || movies.length > 0 || audiobooks.length > 0;
+  // Poster cells share one image box height: the tallest image this view shows (a portrait
+  // poster gives the classic 2:3 box; a view of only landscape stills or square covers gets
+  // shorter cells). Each cell's image is the one PosterBox shows: the poster, else the thumbnail.
+  const gridImages = useMemo(
+    () => (isListMode ? EMPTY_GRID_IMAGES : displayItems.map((item) => item.posterUri || item.thumbnailUri)),
+    [isListMode, displayItems],
+  );
+  const thumbnailHeight = useGridImageHeight(cardWidth, gridImages);
 
-  // Root label for breadcrumb
-  const rootLabel = mediaFilter === 'tv'
-    ? (editMode ? '✏️ TV' : 'TV')
+  const hasLibraryContent = Object.keys(mediaLibrary).length > 0 || movies.length > 0 || audiobooks.length > 0 || personal.length > 0;
+  const hasPersonalSource = mediaSources.some((source) => source.contentType === 'personal');
+
+  // Header title: the section name at the root, otherwise the path below it ("Show › Season 1").
+  const sectionTitle = mediaFilter === 'tv'
+    ? 'TV'
     : mediaFilter === 'movies'
-      ? (editMode ? '✏️ Movies' : 'Movies')
+      ? 'Movies'
       : mediaFilter === 'audiobooks'
-        ? (editMode ? '✏️ Audiobooks' : 'Audiobooks')
-        : (editMode ? '✏️ Home' : 'Home');
-
-  // Build breadcrumb label: "Home / Show / Season 1"
-  const breadcrumb = [
-    rootLabel,
-    ...navStack.map((n: NavLevel) => n.label),
-  ].join(' › ');
+        ? 'Audiobooks'
+        : mediaFilter === 'personal'
+          ? 'Personal'
+          : 'Library';
+  const headerTitle = `${editMode ? '✏️ ' : ''}${location?.title ?? sectionTitle}`;
 
   /** Records the current time as the `lastOpened` timestamp for a file display item. */
   const recordLastOpened = useCallback((item: DisplayItem & { kind: 'file' }) => {
@@ -766,17 +825,82 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
       dispatch(setEpisodeLastOpened({ path: item.mediaObject.path, lastOpened: now }));
     } else if (item.mediaType === 'movie') {
       dispatch(setMovieLastOpened({ path: item.mediaObject.path, lastOpened: now }));
+    } else if (item.mediaType === 'personal') {
+      dispatch(setPersonalLastOpened({ path: item.mediaObject.path, lastOpened: now }));
     } else if (item.mediaType === 'audiobook') {
       const folderKey = item.key.startsWith('audiobook:')
         ? item.key.slice('audiobook:'.length)
-        : navStack.find((n) => n.audiobookKey)?.audiobookKey;
+        : location?.audiobookKey;
       if (folderKey) dispatch(setAudiobookLastOpened({ folderKey, lastOpened: now }));
     }
-  }, [dispatch, navStack]);
+  }, [dispatch, location]);
+
+  /**
+   * Marks a file watched/listened because it was just handed to the external player.
+   * Returns whether it was already marked, so a failed hand-off can undo only its own mark.
+   */
+  const recordWatched = useCallback((parsedPath: string): boolean => {
+    const watchedBefore = store.getState().libraryReducer.watched[parsedPath] !== undefined;
+    dispatch(markWatched({ keys: [parsedPath], watchedAt: Date.now() }));
+    return watchedBefore;
+  }, [dispatch]);
+
+  /**
+   * Plays an audiobook in the in-app player and opens it. The player resumes where the book was
+   * left off (or the tapped part, if that is where it was) and marks parts listened as they finish,
+   * so unlike the external hand-off nothing is ticked here. It also records the book as last opened.
+   */
+  const playAudiobookInApp = useCallback((audiobook: IMediaAudiobook, partNumber: number | undefined) => {
+    logger.log('MediaBrowserScreen', `Playing audiobook in-app: ${audiobook.folderKey}${partNumber !== undefined ? ` part ${partNumber}` : ''}`);
+    AudiobookPlayer.getInstance()
+      .play(audiobook, partNumber !== undefined ? partNumber - 1 : undefined)
+      .catch((e: unknown) => logger.error('MediaBrowserScreen', `Failed to play audiobook: ${audiobook.folderKey}`, e));
+    router.push('/player');
+  }, []);
+
+  const resumePromptOpen = useRef(false);
+
+  /**
+   * Plays a movie, episode or Personal video in the in-app video player and opens it. Unlike the external hand-off
+   * nothing is ticked here: the player marks it watched once it gets near the end. With a saved resume
+   * point it asks first whether to continue from there. It also records the file as last opened.
+   */
+  const playVideoInApp = useCallback((item: DisplayItem & { kind: 'file' }) => {
+    // A second tap while the resume prompt is up would queue a second prompt behind it.
+    if (resumePromptOpen.current) return;
+    const { path, parsedPath, filename } = item.mediaObject;
+    recordLastOpened(item);
+    const resumeAt = resumePosition(store.getState().libraryReducer.watchProgress[parsedPath]);
+    const play = (startAt: number) => {
+      resumePromptOpen.current = false;
+      logger.log('MediaBrowserScreen', `Playing video in-app: ${filename} (${path}) from ${Math.round(startAt)}s`);
+      router.push({ pathname: '/videoplayer', params: { parsedPath, startAt: String(startAt) } });
+    };
+    if (resumeAt > 0) {
+      resumePromptOpen.current = true;
+      Alert.alert(
+        item.label,
+        `Resume from ${formatClock(resumeAt)}?`,
+        [
+          { text: 'Start over', onPress: () => play(0) },
+          { text: 'Resume', onPress: () => play(resumeAt) },
+        ],
+        { cancelable: true, onDismiss: () => { resumePromptOpen.current = false; } },
+      );
+    } else {
+      play(0);
+    }
+  }, [recordLastOpened]);
+
+  /** Manual watched toggle (edit mode): sets or clears every file the badge stands for in one dispatch. */
+  const handleToggleWatched = useCallback((keys: readonly string[], watched: boolean) => {
+    const list = [...keys];
+    dispatch(watched ? markWatched({ keys: list, watchedAt: Date.now() }) : markUnwatched(list));
+  }, [dispatch]);
 
   /** Open the edit screen for a given display item. */
   const openEditScreen = useCallback((item: DisplayItem) => {
-    let itemType: 'show' | 'movie' | 'episode' | 'audiobook';
+    let itemType: EditItemType;
     let itemKey: string;
     if (item.mediaType === 'audiobook') {
       // Only root audiobook entries (key "audiobook:<folderKey>") are editable;
@@ -788,10 +912,10 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
       itemType = 'show';
       itemKey = `show:${item.key}`;
     } else if (item.kind === 'file') {
-      itemType = item.mediaType === 'movie' ? 'movie' : 'episode';
+      itemType = item.mediaType === 'movie' ? 'movie' : item.mediaType === 'personal' ? 'personal' : 'episode';
       itemKey = `${item.mediaType}:${item.mediaObject.parsedPath}`;
     } else {
-      // Season folders are not editable
+      // Season and Personal folders are not editable
       return;
     }
     logger.log('MediaBrowserScreen', `Opening edit screen: type=${itemType} key=${itemKey}`);
@@ -807,7 +931,8 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
    *   "show:<showName>"      – for a TV show folder
    *   "movie:<parsedPath>"   – for a movie file
    *   "episode:<parsedPath>" – for an episode file
-   * Returns null for non-selectable items such as season folders.
+   *   "personal:<parsedPath>" – for a Personal video
+   * Returns null for non-selectable items such as season and Personal folders.
    */
   const getItemOverrideKey = useCallback((item: DisplayItem): string | null => {
     if (item.kind === 'folder' && item.mediaType === 'show') {
@@ -831,6 +956,11 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
     [selectedItems],
   );
 
+  const selectedPersonalPaths = useMemo(
+    () => (Array.from(selectedItems) as string[]).filter((k) => k.startsWith('personal:')).map((k) => k.slice(9)),
+    [selectedItems],
+  );
+
   const selectedEpisodePaths = useMemo(
     () => (Array.from(selectedItems) as string[]).filter((k) => k.startsWith('episode:')).map((k) => k.slice(8)),
     [selectedItems],
@@ -838,6 +968,19 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
 
   const shouldShowToolbar = editMode && selectedItems.size >= 1;
   const shouldShowMerge = selectedShowKeys.length >= 2;
+
+  // Overflow menu for the selection toolbar's less-common bulk actions.
+  const [selectionMenuOpen, setSelectionMenuOpen] = useState(false);
+  const closeSelectionMenu = useCallback(() => setSelectionMenuOpen(false), []);
+  const runSelectionMenuAction = useCallback((action: () => void) => {
+    setSelectionMenuOpen(false);
+    action();
+  }, []);
+  // The menu belongs to the toolbar, so it must not outlive it (e.g. when the selection is
+  // cleared by an action or by leaving edit mode).
+  useEffect(() => {
+    if (!shouldShowToolbar) setSelectionMenuOpen(false);
+  }, [shouldShowToolbar]);
 
   const deleteLocalFile = useCallback((uri?: string) => {
     if (!uri) return;
@@ -851,21 +994,51 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
     }
   }, []);
 
-  const performResetSelectedMetadata = useCallback(async () => {
-    const selectedKeys = Array.from(selectedItems);
-    if (selectedKeys.length === 0) return;
+  /**
+   * Resolves the current selection to the concrete library objects it refers to.
+   * Selection keys carry `parsedPath` (the decoded URI) while Redux entries and the
+   * thumbnail cache are keyed by `path` (the raw SAF URI), so the objects have to be
+   * looked up rather than the key suffix used directly.
+   */
+  const resolveSelection = useCallback(() => {
+    const state = store.getState();
+    const library = state.libraryReducer.mediaLibrary;
+    const shows = selectedShowKeys.filter((showName) => library[showName]);
+    const movies = (state.libraryReducer.movies as IMediaObject[])
+      .filter((movie) => selectedMoviePaths.includes(movie.parsedPath));
+    const personalVideos = (state.libraryReducer.personal as IPersonalVideo[] | undefined ?? [])
+      .filter((video) => selectedPersonalPaths.includes(video.parsedPath));
+    const episodes = Object.values(library)
+      .flatMap((show) => Object.values(show.seasons).flatMap((season) => Object.values(season.episodes)))
+      .filter((ep) => selectedEpisodePaths.includes(ep.parsedPath));
+    // Selecting a show implicitly selects its episodes for per-file actions (thumbnails).
+    const episodesOfSelectedShows = shows.flatMap((showName) =>
+      Object.values(library[showName].seasons).flatMap((season) => Object.values(season.episodes)),
+    );
+    return { shows, movies, personalVideos, episodes, episodesOfSelectedShows };
+  }, [selectedShowKeys, selectedMoviePaths, selectedPersonalPaths, selectedEpisodePaths]);
 
-    const selectedShows = selectedShowKeys;
-    const selectedMoviesForRefresh = selectedMoviePaths;
-    const selectedEpisodes = selectedEpisodePaths;
-
-    // Clear selected overrides first, then clear metadata state and downloaded files.
-    for (const key of selectedKeys) {
-      dispatch(clearMediaOverride(key));
+  /**
+   * Clears cached provider metadata for the given selection — the poster/still URIs in
+   * Redux plus the downloaded files behind them — so the next enrichment pass refetches
+   * them instead of skipping them as already cached.
+   *
+   * `alsoClearOverrides` additionally drops the user's own edits, which is what Reset
+   * does; a plain force-refetch leaves overrides in place so they keep winning over
+   * provider data.
+   */
+  const clearSelectedMetadata = useCallback((
+    selection: ReturnType<typeof resolveSelection>,
+    alsoClearOverrides: boolean,
+  ) => {
+    if (alsoClearOverrides) {
+      for (const key of selectedItems) {
+        dispatch(clearMediaOverride(key));
+      }
     }
 
     const state = store.getState();
-    for (const showName of selectedShows) {
+    for (const showName of selection.shows) {
       const show = state.libraryReducer.mediaLibrary[showName];
       if (show?.poster) {
         deleteLocalFile(show.poster);
@@ -878,64 +1051,121 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
       dispatch(clearShowMetadata(showName));
     }
 
-    for (const moviePath of selectedMoviesForRefresh) {
-      const movie = state.libraryReducer.movies.find((m: IMediaObject) => m.path === moviePath);
-      if (movie?.poster) {
-        deleteLocalFile(movie.poster);
-      }
-      dispatch(clearMovieMetadata(moviePath));
+    for (const movie of selection.movies) {
+      deleteLocalFile(movie.poster);
+      dispatch(clearMovieMetadata(movie.path));
     }
 
-    for (const episodePath of selectedEpisodes) {
-      const episode = Object.values(state.libraryReducer.mediaLibrary).flatMap((show) =>
-        Object.values(show.seasons).flatMap((season) => Object.values(season.episodes)),
-      ).find((ep) => ep.path === episodePath);
-      if (episode?.resolvedThumbnail) {
-        deleteLocalFile(episode.resolvedThumbnail);
-      }
-      dispatch(clearEpisodeMetadata(episodePath));
+    for (const video of selection.personalVideos) {
+      deleteLocalFile(video.poster);
+      dispatch(clearPersonalMetadata(video.path));
     }
 
+    for (const episode of selection.episodes) {
+      deleteLocalFile(episode.resolvedThumbnail);
+      dispatch(clearEpisodeMetadata(episode.path));
+    }
+  }, [dispatch, selectedItems, deleteLocalFile]);
+
+  /**
+   * Refreshed posters and thumbnails are written back to the same file URIs they had
+   * before (both filenames are derived deterministically from the item), so expo-image
+   * would keep serving the pre-refresh bitmaps from its in-memory cache. Dropping that
+   * cache forces the visible images to be re-read from disk.
+   */
+  const clearImageMemoryCache = useCallback(() => {
+    Image.clearMemoryCache().catch((e: unknown) => {
+      logger.warn('MediaBrowserScreen', 'Failed to clear the image memory cache', e);
+    });
+  }, []);
+
+  /**
+   * Clears the selection's cached provider metadata and refetches it from the configured
+   * provider.  `alsoClearOverrides` is what separates Reset (drop the user's own edits
+   * too) from Force fetch metadata (keep them).
+   */
+  const refetchSelectedMetadata = useCallback(async (alsoClearOverrides: boolean) => {
+    const selection = resolveSelection();
+    clearSelectedMetadata(selection, alsoClearOverrides);
     clearItemSelection();
-
-    // Re-read the refreshed state for the selected subset before metadata enrichment.
-    const refreshedState = store.getState();
-    const librarySubset: IMediaLibrary = {};
-    for (const showName of selectedShows) {
-      const show = refreshedState.libraryReducer.mediaLibrary[showName];
-      if (show) librarySubset[showName] = show;
-    }
-    for (const episodePath of selectedEpisodes) {
-      const showEntry = Object.entries(refreshedState.libraryReducer.mediaLibrary).find(([, show]) =>
-        Object.values(show.seasons).some((season) =>
-          Object.values(season.episodes).some((ep) => ep.path === episodePath),
-        ),
-      );
-      if (showEntry) {
-        const [showName, show] = showEntry;
-        librarySubset[showName] = show;
-      }
-    }
-    const moviesSubset = refreshedState.libraryReducer.movies.filter((movie: IMediaObject) => selectedMoviesForRefresh.includes(movie.parsedPath));
-
     try {
-      await MetadataService.getInstance().enrichAll(librarySubset, moviesSubset);
+      await FileScanner.getInstance().refetchMetadataFor(
+        selection.shows,
+        selection.movies.map((movie) => movie.parsedPath),
+        selection.personalVideos.map((video) => video.path),
+      );
     } catch (e) {
       logger.warn('MediaBrowserScreen', 'Failed to refresh metadata for selected items', e);
+    } finally {
+      clearImageMemoryCache();
     }
-  }, [dispatch, selectedItems, selectedShowKeys, selectedMoviePaths, selectedEpisodePaths, clearItemSelection, deleteLocalFile]);
+  }, [resolveSelection, clearSelectedMetadata, clearItemSelection, clearImageMemoryCache]);
+
+  /** Force-regenerates video thumbnails for every media file covered by the selection. */
+  const regenerateSelectedThumbnails = useCallback(async () => {
+    const selection = resolveSelection();
+    // Deduplicate by path so an episode that is both selected itself and covered by its
+    // selected show is only regenerated once.
+    const byPath = new Map<string, { path: string; filename: string }>();
+    for (const media of [...selection.movies, ...selection.personalVideos, ...selection.episodes, ...selection.episodesOfSelectedShows]) {
+      byPath.set(media.path, { path: media.path, filename: media.filename });
+    }
+    clearItemSelection();
+    try {
+      await FileScanner.getInstance().regenerateThumbnailsFor(Array.from(byPath.values()));
+    } catch (e) {
+      logger.warn('MediaBrowserScreen', 'Failed to regenerate thumbnails for selected items', e);
+    } finally {
+      clearImageMemoryCache();
+    }
+  }, [resolveSelection, clearItemSelection, clearImageMemoryCache]);
+
+  /**
+   * Returns true (after telling the user) when a scan or refresh is already running.
+   * The bulk actions drive the same progress banner and cancel flag, so they must not
+   * overlap with an in-flight scan.
+   */
+  const warnIfBusy = useCallback(() => {
+    if (!isScanning) return false;
+    Alert.alert('Library busy', 'A scan or metadata refresh is already running. Wait for it to finish and try again.');
+    return true;
+  }, [isScanning]);
 
   const handleResetMetadata = useCallback(() => {
-    if (selectedItems.size === 0) return;
+    if (selectedItems.size === 0 || warnIfBusy()) return;
     Alert.alert(
       'Reset metadata',
       'This will remove overrides and downloaded metadata for the selected items, then refresh their metadata from the configured provider.',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Reset', style: 'destructive', onPress: () => { void performResetSelectedMetadata(); } },
+        { text: 'Reset', style: 'destructive', onPress: () => { void refetchSelectedMetadata(true); } },
       ],
     );
-  }, [selectedItems.size, performResetSelectedMetadata]);
+  }, [selectedItems.size, refetchSelectedMetadata, warnIfBusy]);
+
+  const handleForceFetchMetadata = useCallback(() => {
+    if (selectedItems.size === 0 || warnIfBusy()) return;
+    Alert.alert(
+      'Fetch metadata',
+      'This will discard the downloaded posters and episode data for the selected items and fetch them again from the configured provider. Your own edits are kept.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Fetch', onPress: () => { void refetchSelectedMetadata(false); } },
+      ],
+    );
+  }, [selectedItems.size, refetchSelectedMetadata, warnIfBusy]);
+
+  const handleForceGenerateThumbnails = useCallback(() => {
+    if (selectedItems.size === 0 || warnIfBusy()) return;
+    Alert.alert(
+      'Generate thumbnails',
+      'This will discard the cached video thumbnails for the selected items and generate them again. This can take a while for a large selection.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Generate', onPress: () => { void regenerateSelectedThumbnails(); } },
+      ],
+    );
+  }, [selectedItems.size, regenerateSelectedThumbnails, warnIfBusy]);
 
   /**
    * Marks all currently selected items as hidden by setting `hidden: true` in their
@@ -951,6 +1181,7 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
 
   return (
     <View style={styles.container}>
+      <Stack.Screen options={{ title: headerTitle }} />
       {mediaSources.length > 0 && hasLibraryContent ? (
         <ThemedView style={styles.listContainer}>
           {/* Scan progress banner – shown at the top of the grid while any scan phase is active */}
@@ -1003,58 +1234,52 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
             </View>
           )}
 
-          {/* Breadcrumb / back navigation – only shown when inside a subfolder */}
-          {navStack.length > 0 && (
-            <ThemedView style={styles.breadcrumbRow}>
-              <TouchableOpacity
-                onPress={navigateBack}
-                style={[styles.backButton, {
-                  borderColor: backButtonBorderColor,
-                  backgroundColor: backButtonBackgroundColor,
-                }]}
-              >
-                <ThemedText style={styles.backButtonArrow}>‹</ThemedText>
-                <ThemedText style={styles.backButtonText}>Back</ThemedText>
-              </TouchableOpacity>
-              <ThemedText style={styles.breadcrumb} numberOfLines={1}>
-                {breadcrumb}
-              </ThemedText>
-            </ThemedView>
-          )}
-
           <FlashList
-            ref={flashListRef}
             data={displayItems}
             keyExtractor={(item: DisplayItem) => item.key}
             numColumns={numColumns}
-            extraData={`${editMode}|${pressedKey ?? ''}|${isListMode}|${Array.from(selectedItems).join(',')}`}
-            onScroll={handleScroll}
-            // scrollEventThrottle controls how often the native layer fires scroll
-            // events (in ms). 16ms ≈ 60 fps keeps offset tracking accurate without
-            // flooding the JS thread.
-            scrollEventThrottle={16}
+            extraData={`${editMode}|${pressedKey ?? ''}|${isListMode}|${audiobookPlayer}|${videoPlayer}|${Array.from(selectedItems).join(',')}`}
             renderItem={({ item }: { item: DisplayItem }) => {
               const isEditable = (
                 item.mediaType === 'show' ||
                 item.mediaType === 'movie' ||
                 item.mediaType === 'episode' ||
+                item.mediaType === 'personal' ||
                 // Root audiobook entries are editable; part files (key = file path) are not.
                 (item.mediaType === 'audiobook' && item.key.startsWith('audiobook:'))
               );
               // Any editable item can be long-pressed in edit mode to select it.
               const overrideKey = getItemOverrideKey(item);
               const isSelected = editMode && overrideKey !== null && selectedItems.has(overrideKey);
+              const toggleSelection = editMode && overrideKey !== null
+                ? () => toggleItemSelection(overrideKey)
+                : undefined;
 
-              // Folders always navigate; files always open in player.
+              // Outside a selection: folders navigate, files open in the player. Once the
+              // first item has been long-pressed, a plain tap toggles selection instead, so
+              // building up a multi-selection doesn't need a long press per item. The
+              // trade-off is that a selectable folder can't be entered while a selection is
+              // active — clear the selection first (or tap a season folder, which is not
+              // selectable and so still navigates).
               let handlePress: () => void;
-              if (item.kind === 'folder') {
+              if (toggleSelection && selectedItems.size > 0) {
+                handlePress = toggleSelection;
+              } else if (item.kind === 'folder') {
                 handlePress = item.onPress;
+              } else if (item.mediaType === 'audiobook' && item.audiobook && audiobookPlayer === 'inapp') {
+                const { audiobook, partNumber } = item;
+                handlePress = () => playAudiobookInApp(audiobook, partNumber);
+              } else if ((item.mediaType === 'movie' || item.mediaType === 'episode' || item.mediaType === 'personal') && videoPlayer === 'inapp') {
+                handlePress = () => playVideoInApp(item);
               } else {
                 handlePress = () => {
                   logger.log('MediaBrowserScreen', `Opening file: ${item.mediaObject.filename} (${item.mediaObject.path})`);
                   recordLastOpened(item);
+                  const watchedBefore = recordWatched(item.mediaObject.parsedPath);
                   openMediaInExternalApp(item.mediaObject.path, item.mediaObject.filename).catch((e: unknown) => {
                     logger.error('MediaBrowserScreen', `Failed to open file: ${item.mediaObject.path}`, e);
+                    // The hand-off never happened, so don't leave a tick the user didn't earn.
+                    if (!watchedBefore) dispatch(markUnwatched([item.mediaObject.parsedPath]));
                   });
                 };
               }
@@ -1063,10 +1288,6 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
               const onEditPress = editMode && isEditable ? () => openEditScreen(item) : undefined;
 
               if (isListMode) {
-                // In edit mode, long press on any selectable item toggles its selection.
-                const handleLongPress = editMode && overrideKey !== null
-                  ? () => toggleItemSelection(overrideKey)
-                  : undefined;
                 return (
                   <ListItem
                     kind={item.kind}
@@ -1076,8 +1297,16 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
                     isEditable={isEditable}
                     isSelected={isSelected}
                     count={item.kind === 'folder' ? item.count : undefined}
+                    countNoun={item.kind === 'folder' ? item.countNoun : undefined}
+                    subtitle={item.kind === 'file' ? item.subtitle : undefined}
+                    partNumber={item.kind === 'file' ? item.partNumber : undefined}
+                    watchKey={item.kind === 'file' ? item.mediaObject.parsedPath : undefined}
+                    watchKeys={item.kind === 'folder' ? item.watchKeys : undefined}
+                    audiobook={item.audiobook}
+                    audiobookPartPath={item.kind === 'file' && item.partNumber !== undefined ? item.mediaObject.parsedPath : undefined}
+                    onToggleWatched={handleToggleWatched}
                     onPress={handlePress}
-                    onLongPress={handleLongPress}
+                    onLongPress={toggleSelection}
                     onEditPress={onEditPress}
                   />
                 );
@@ -1092,7 +1321,7 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
               // thumbnail reveal is disabled. Outside edit mode: long press reveals
               // the video thumbnail when a poster is also available.
               const handleLongPress = editMode
-                ? (overrideKey !== null ? () => toggleItemSelection(overrideKey) : undefined)
+                ? toggleSelection
                 : hasBothImages
                   ? () => setPressedKey(item.key)
                   : undefined;
@@ -1111,6 +1340,11 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
                   isRevealed={isRevealed}
                   isEditable={isEditable}
                   isSelected={isSelected}
+                  watchKey={item.kind === 'file' ? item.mediaObject.parsedPath : undefined}
+                  watchKeys={item.kind === 'folder' ? item.watchKeys : undefined}
+                  audiobook={item.audiobook}
+                  audiobookPartPath={item.kind === 'file' && item.partNumber !== undefined ? item.mediaObject.parsedPath : undefined}
+                  onToggleWatched={handleToggleWatched}
                   onPress={handlePress}
                   onLongPress={handleLongPress}
                   onPressOut={handlePressOut}
@@ -1135,12 +1369,6 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
               >
                 <ThemedText style={styles.hideButtonText}>Hide</ThemedText>
               </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.resetButton}
-                onPress={handleResetMetadata}
-              >
-                <ThemedText style={styles.resetButtonText}>Reset</ThemedText>
-              </TouchableOpacity>
               {shouldShowMerge && (
                 <TouchableOpacity
                   style={styles.mergeButton}
@@ -1155,6 +1383,13 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
                 </TouchableOpacity>
               )}
               <TouchableOpacity
+                style={styles.moreButton}
+                onPress={() => setSelectionMenuOpen(true)}
+                accessibilityLabel="More actions for the selected items"
+              >
+                <ThemedText style={styles.moreButtonText}>More</ThemedText>
+              </TouchableOpacity>
+              <TouchableOpacity
                 style={styles.mergeCancelButton}
                 onPress={clearItemSelection}
               >
@@ -1162,6 +1397,43 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
               </TouchableOpacity>
             </View>
           )}
+          {/* Overflow menu for the bulk actions that don't fit in the toolbar. Rendered in a
+              Modal so it draws above the list and dismisses on an outside tap. */}
+          <Modal
+            visible={selectionMenuOpen}
+            transparent
+            animationType="fade"
+            onRequestClose={closeSelectionMenu}
+          >
+            <TouchableOpacity
+              style={styles.selectionMenuBackdrop}
+              activeOpacity={1}
+              onPress={closeSelectionMenu}
+            >
+              <View style={[styles.selectionMenu, { marginBottom: MERGE_TOOLBAR_HEIGHT + insets.bottom }]}>
+                <TouchableOpacity
+                  style={styles.selectionMenuItem}
+                  onPress={() => runSelectionMenuAction(handleForceFetchMetadata)}
+                >
+                  <ThemedText style={styles.selectionMenuItemText}>Fetch metadata</ThemedText>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.selectionMenuItem}
+                  onPress={() => runSelectionMenuAction(handleForceGenerateThumbnails)}
+                >
+                  <ThemedText style={styles.selectionMenuItemText}>Generate thumbnails</ThemedText>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.selectionMenuItemLast}
+                  onPress={() => runSelectionMenuAction(handleResetMetadata)}
+                >
+                  <ThemedText style={[styles.selectionMenuItemText, styles.selectionMenuItemDestructiveText]}>
+                    Reset metadata
+                  </ThemedText>
+                </TouchableOpacity>
+              </View>
+            </TouchableOpacity>
+          </Modal>
         </ThemedView>
       ) : isScanning ? (
         <ThemedView style={styles.stepContainer}>
@@ -1224,9 +1496,17 @@ export function MediaBrowserScreen({ mediaFilter }: MediaBrowserScreenProps) {
       ) : (
         <ThemedView style={styles.stepContainer}>
           <ThemedText type="subtitle">Problem</ThemedText>
-          {mediaSources.length > 0 ? (
+          {mediaFilter === 'personal' && !hasPersonalSource ? (
             <ThemedText>
-              Your library directories are empty or invalid, check them in{' '}
+              No Personal folders have been added yet. Add one with the Personal type in{' '}
+              <Link href="/settings">
+                Settings
+              </Link>
+              .
+            </ThemedText>
+          ) : mediaSources.length > 0 ? (
+            <ThemedText>
+              {mediaFilter === 'personal' ? 'Your Personal folders are empty or invalid, check them in' : 'Your library directories are empty or invalid, check them in'}{' '}
               <Link href="/settings">
                 Settings
               </Link>
@@ -1254,39 +1534,6 @@ const styles = StyleSheet.create({
   },
   listContainer: {
     flex: 1,
-  },
-  breadcrumbRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    gap: 8,
-  },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    gap: 4,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.18)',
-    backgroundColor: 'rgba(255,255,255,0.08)',
-    minHeight: 42,
-  },
-  backButtonArrow: {
-    fontSize: 28,
-    fontWeight: '300',
-  },
-  backButtonText: {
-    fontSize: 18,
-    fontWeight: '600',
-  },
-  breadcrumb: {
-    flex: 1,
-    fontSize: 14,
-    opacity: 0.7,
   },
   gridContent: {
     padding: CARD_GAP,
@@ -1395,16 +1642,49 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontSize: 13,
   },
-  resetButton: {
+  moreButton: {
     backgroundColor: '#6a5acd',
     borderRadius: 8,
     paddingHorizontal: 16,
     paddingVertical: 8,
   },
-  resetButtonText: {
+  moreButtonText: {
     color: '#fff',
     fontWeight: '600',
     fontSize: 13,
+  },
+  selectionMenuBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    alignItems: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  selectionMenu: {
+    // marginBottom is set inline so the menu sits directly above the selection toolbar.
+    marginRight: 12,
+    minWidth: 200,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(28,28,28,0.98)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.2)',
+  },
+  selectionMenuItem: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255,255,255,0.15)',
+  },
+  selectionMenuItemLast: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  selectionMenuItemText: {
+    color: '#fff',
+    fontSize: 14,
+  },
+  selectionMenuItemDestructiveText: {
+    color: '#ff8a80',
   },
   mergeButton: {
     backgroundColor: '#0a7ea4',

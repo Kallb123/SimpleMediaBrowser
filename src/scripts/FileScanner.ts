@@ -3,88 +3,21 @@ import { StorageAccessFramework } from "expo-file-system/legacy";
 import { createVideoPlayer } from "expo-video";
 import type { VideoThumbnail } from "expo-video";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
-import { store } from "@/store/store";
-import { setScanList, setMediaLibrary, setMovies, setAudiobooks, setIsScanning, setScanProgress, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster } from "@/store/libraryReducer";
-import type { IMediaLibrary, IMediaShow, IMediaSeason, IMediaAudiobook, IAudiobookFile, MergeEpisodePayload, dataSources } from "@/store/libraryReducer";
+import { librarySink } from "@/scripts/librarySink";
+import { setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster } from "@/store/libraryReducer";
+import type { IMediaLibrary, IMediaAudiobook, IAudiobookFile, MergeEpisodePayload } from "@/store/libraryReducer";
+import { setIsScanning } from "@/store/scanReducer";
 import type { IMediaSource } from "@/store/settingsReducer";
+import { scanProgressDispatcher } from "@/scripts/scanProgressDispatcher";
 import { logger } from "@/scripts/Logger";
+import { thumbnailCache } from "@/scripts/thumbnailCache";
 import { MetadataService } from "@/scripts/MetadataService";
+import { AUDIO_EXTENSIONS, NON_DIRECTORY_EXTENSIONS, VIDEO_EXTENSIONS, episodeKeyFor, isMediaFile, normalizeShowName, parseFilename, parseFromPath, unnumberedEpisodeKey } from "@/scripts/libraryUtils";
+import type { IMediaObject, ParsedMetadata, dataSources } from "@/scripts/libraryUtils";
+import { extractYoutubeId, matchPersonalSidecars, parseYtDlpInfoJson, personalFolderKey, personalTitleFromFilename } from "@/scripts/personalLibrary";
+import type { IPersonalVideo } from "@/scripts/personalLibrary";
 import type { SmbJsonData } from "@/scripts/SmbTypes";
-import { SMB_THUMB_REGEX, smbThumbFilename } from "@/scripts/SmbTypes";
-
-export interface IMediaObject {
-    ids: {
-        tvdb: string | null;
-        imdb: string | null;
-        tmdb: string | null;
-    }
-    episodeNumber: number;
-    /**
-     * Display title for the episode or movie.  For TV episodes this is the
-     * scanned title derived from the local filename (see also `scannedTitle`).
-     * Prefer `resolvedTitle` for display when it is available.
-     */
-    title: string;
-    /**
-     * The title as parsed from the local filename or folder structure during
-     * scanning.  Stored separately so the provider-sourced title (`resolvedTitle`) can
-     * be displayed without losing the original locally-derived value.
-     */
-    scannedTitle?: string;
-    /**
-     * Episode name fetched from a metadata provider.
-     * When present, the UI prefers this over the locally-scanned title.
-     */
-    resolvedTitle?: string;
-    /**
-     * Local file URI for the episode still image downloaded from a metadata provider.
-     * Used as the episode "poster" in the grid/list UI.
-     */
-    resolvedThumbnail?: string;
-    filename: string
-    path: string
-    parsedPath: string
-    isDirectory: boolean
-    poster: string;
-    /**
-     * Metadata provider configured on the source folder this item was scanned
-     * from.  Set during collection so MetadataService can select the right
-     * provider without needing a per-item override.  Absent means use the
-     * global setting.
-     */
-    metadataSource?: dataSources;
-    /**
-     * Timestamp (`Date.now()`) of the last time this episode/movie was opened
-     * in an external player.  Absent means never opened.  Not populated during
-     * scanning; set via the `setEpisodeLastOpened`/`setMovieLastOpened`
-     * reducers when the user opens the file.
-     */
-    lastOpened?: number;
-    /**
-     * Timestamp (`Date.now()`) of the first time this episode/movie was
-     * discovered by a scan.  Set once when the item is first built and then
-     * carried forward on every subsequent rescan (see the carry-over block
-     * in `scanAllSources`), so it never changes once assigned.
-     */
-    firstDetected?: number;
-}
-
-// Re-export library types so other modules can import them from here
-export type { IMediaLibrary, IMediaShow, IMediaSeason };
-
-/**
- * Cross-session cache of thumbnail sources keyed by media file path.
- *
- * Values are either:
- * - A `string` local `file://` URI loaded from the persistent on-disk index at
- *   startup, or written there after a thumbnail is first generated.
- * - A `VideoThumbnail` SharedRef for thumbnails whose disk-persist step failed
- *   (in-session fallback only; they will be regenerated on the next restart).
- *
- * Because `VideoThumbnail` is non-serialisable it cannot be stored in Redux;
- * string URIs for thumbnails that were already persisted are used instead.
- */
-export const thumbnailCache = new Map<string, VideoThumbnail | string>();
+import { SMB_THUMB_REGEX } from "@/scripts/SmbTypes";
 
 /** Persistent directory where generated thumbnail JPEG files are stored. */
 const THUMBNAILS_DIR = new Directory(Paths.document, 'smb_thumbnails');
@@ -95,6 +28,19 @@ const THUMBNAIL_INDEX_FILE = new File(THUMBNAILS_DIR, 'index.json');
 /** Maps video-file path → local thumbnail file URI (persisted across restarts). */
 type ThumbnailIndex = Record<string, string>;
 
+/** 16 hex characters from two independent 32-bit hashes (DJB2xor and FNV-1a) of `value`. */
+function pathHash(value: string): string {
+    let h1 = 5381;
+    let h2 = 0x811c9dc5;
+    for (let i = 0; i < value.length; i++) {
+        const c = value.charCodeAt(i);
+        h1 = (((h1 << 5) + h1) ^ c) | 0;   // DJB2xor variant
+        h2 = ((h2 ^ c) * 0x01000193) | 0;   // FNV-1a 32-bit variant
+    }
+    return Math.abs(h1).toString(16).padStart(8, '0') +
+           Math.abs(h2).toString(16).padStart(8, '0');
+}
+
 /**
  * Returns a short, stable filename for the thumbnail corresponding to `videoPath`.
  *
@@ -104,15 +50,7 @@ type ThumbnailIndex = Record<string, string>;
  * filename component is appended as a final disambiguator for human readability.
  */
 function thumbnailFilename(videoPath: string): string {
-    let h1 = 5381;
-    let h2 = 0x811c9dc5;
-    for (let i = 0; i < videoPath.length; i++) {
-        const c = videoPath.charCodeAt(i);
-        h1 = (((h1 << 5) + h1) ^ c) | 0;   // DJB2xor variant
-        h2 = ((h2 ^ c) * 0x01000193) | 0;   // FNV-1a 32-bit variant
-    }
-    const segment = Math.abs(h1).toString(16).padStart(8, '0') +
-                    Math.abs(h2).toString(16).padStart(8, '0');
+    const segment = pathHash(videoPath);
     const filename = videoPath.substring(videoPath.lastIndexOf('/') + 1);
     const safe = filename.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40);
     return `thumb_${segment}_${safe}.jpg`;
@@ -156,32 +94,6 @@ function saveThumbnailIndex(index: ThumbnailIndex): void {
     }
 }
 
-const VIDEO_EXTENSIONS = new Set([
-    '.mkv', '.mp4', '.avi', '.mov', '.m4v', '.wmv', '.flv',
-    '.ts', '.m2ts', '.webm', '.mpg', '.mpeg', '.3gp',
-]);
-
-/**
- * Audio file extensions recognised as audiobook content.  Used only when
- * scanning sources whose contentType is 'audiobook'; for TV/movie sources these
- * remain in {@link NON_DIRECTORY_EXTENSIONS} so they are skipped.
- */
-const AUDIO_EXTENSIONS = new Set([
-    '.mp3', '.m4a', '.m4b', '.aac', '.flac', '.ogg', '.oga', '.opus', '.wav', '.wma',
-]);
-
-/**
- * Extensions that are definitively non-directory file types.  Entries with
- * these extensions are skipped without attempting to recurse into them,
- * avoiding unnecessary readDirectoryAsync calls for subtitle/image/metadata
- * side-car files that live alongside video files.
- */
-const NON_DIRECTORY_EXTENSIONS = new Set([
-    '.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx', // subtitles
-    '.nfo', '.xml', '.json', '.txt', '.md',          // metadata / text
-    '.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tbn', // images
-    '.mp3', '.aac', '.flac', '.ogg', '.wav', '.m4a', // audio-only
-]);
 
 /** Maximum folder depth to recurse into during a scan. Protects against infinite symlink loops. */
 const MAX_SCAN_DEPTH = 8;
@@ -220,7 +132,7 @@ const PROGRESS_DISPATCH_INTERVAL = 10;
 /** Lightweight promise-based semaphore used to cap concurrency. */
 class Semaphore {
     private available: number;
-    private readonly queue: Array<() => void> = [];
+    private readonly queue: (() => void)[] = [];
 
     constructor(limit: number) {
         this.available = limit;
@@ -257,6 +169,12 @@ const POSTER_FILENAMES = new Set([
 ]);
 
 /**
+ * Extra sidecar extensions found next to yt-dlp downloads that are never directories (the
+ * rest — images, `.json`, subtitles, audio — are already in `NON_DIRECTORY_EXTENSIONS`).
+ */
+const PERSONAL_NON_DIRECTORY_EXTENSIONS = new Set(['.description', '.part', '.ytdl']);
+
+/**
  * Copy a poster image (which may be a SAF content:// URI) into the app's
  * persistent smb_posters directory.  Returns the local file:// URI.
  * If the destination already exists it is returned immediately.
@@ -283,20 +201,6 @@ async function copyLocalPoster(sourceUri: string, key: string): Promise<string> 
     return localFile.uri;
 }
 
-interface ParsedMetadata {
-    /** Canonical (normalized) show name, used as the Redux library key. */
-    showName: string;
-    /**
-     * Raw name before year-suffix stripping (equals showName when no suffix was
-     * removed).  Stored on the library entry for debugging and provenance.
-     */
-    rawShowName: string;
-    /** Year extracted from the raw show name/folder suffix (0 if not present). */
-    showYear: number;
-    season: number;
-    episode: number;
-    title: string;
-}
 
 /** A file collected during recursive scanning, carrying its relative path parts. */
 interface IScannedFile extends IMediaObject {
@@ -315,7 +219,7 @@ interface StreamState {
     /** Buffered TV episode payloads waiting to be dispatched as a batch. */
     episodeBatch: MergeEpisodePayload[];
     /** Buffered movie objects (with their folder key) waiting to be dispatched. */
-    movieBatch: Array<{ movie: IMediaObject; folderKey: string }>;
+    movieBatch: { movie: IMediaObject; folderKey: string }[];
     /**
      * Tracks which movie paths have already been flushed to Redux, keyed by
      * folder key.  Used to dispatch `setMoviePoster` updates when a poster
@@ -338,80 +242,17 @@ interface StreamState {
      * local file:// URI inside smb_thumbnails_fs/.
      */
     smbThumbnails: Map<string, Map<string, string>>;
+    /**
+     * Whether the source root directory itself could be read this scan.
+     * Starts `true`; set `false` in `recursiveCollect` if the depth-0
+     * `readDirectoryAsync` call fails (e.g. the storage device backing this
+     * source is disconnected). Read by `scanAllSources` to decide whether
+     * previously-scanned items from this source should be carried forward
+     * as `unavailable` rather than dropped.
+     */
+    rootAccessible: boolean;
 }
 
-/**
- * Strips a trailing year suffix from a raw show/folder name and returns the
- * canonical name together with the extracted year.
- *
- * Patterns recognised (at end of string):
- *   "Bluey (2018)"  →  name: "Bluey",  year: 2018
- *   "Bluey [2018]"  →  name: "Bluey",  year: 2018
- *   "Bluey 2018"    →  name: "Bluey",  year: 2018
- *   "Bluey"         →  name: "Bluey",  year: 0
- *
- * This allows folders named "Bluey" and "Bluey (2018)" to be merged under the
- * single canonical key "Bluey" in the Redux library, while the year is stored
- * separately so the TMDB enrichment pass can select the correct result.
- */
-function normalizeShowName(raw: string): { name: string; year: number } {
-    // Require balanced brackets: (YYYY), [YYYY], or bare YYYY at end of string.
-    const yearMatch = raw.match(/\s*(?:\((\d{4})\)|\[(\d{4})\]|(\d{4}))\s*$/);
-    const year = yearMatch ? parseInt(yearMatch[1] ?? yearMatch[2] ?? yearMatch[3], 10) : 0;
-    // Strip the matched suffix; fall back to the original if stripping leaves an empty string.
-    const name = yearMatch ? (raw.slice(0, yearMatch.index).trim() || raw.trim()) : raw.trim();
-    return { name, year };
-}
-
-/**
- * Produces a normalised key used to detect that two differently-named show
- * folders actually refer to the same series.
- *
- * The key is derived by:
- *   1. Stripping any trailing year suffix (delegates to normalizeShowName).
- *   2. Lower-casing the result.
- *   3. Replacing ampersands with "and" so "Tom & Jerry" ≡ "Tom and Jerry".
- *   4. Removing apostrophes, hyphens, colons, periods, commas and exclamation
- *      marks so "Grey's Anatomy" ≡ "Greys Anatomy".
- *   5. Collapsing runs of whitespace to a single space and trimming.
- *
- * Examples:
- *   "Grey's Anatomy"   → "greys anatomy"
- *   "Greys Anatomy"    → "greys anatomy"
- *   "Tom & Jerry"      → "tom and jerry"
- *   "Tom and Jerry"    → "tom and jerry"
- *   "Bluey (2018)"     → "bluey"
- */
-export function fuzzyKey(name: string): string {
-    const { name: stripped } = normalizeShowName(name);
-    return stripped
-        .toLowerCase()
-        .replace(/&/g, 'and')
-        .replace(/[':.,!-]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
-
-/**
- * Builds a sanitised query string suitable for the TMDB search API from a raw
- * show or movie title.
- *
- * Steps applied (order matters):
- *   1. Strip a trailing year suffix – "Breaking Bad (2008)" → "Breaking Bad".
- *   2. Replace "&" with "and" – TMDB handles "and" better than bare "&".
- *   3. Strip apostrophes, colons and commas that can confuse TMDB's tokeniser.
- *   4. Collapse whitespace and trim.
- *
- * The original title is never mutated; only the TMDB query is affected.
- */
-export function buildTmdbSearchQuery(title: string): string {
-    return title
-        .replace(/\s*[\[(]?\d{4}[\])]?\s*$/, '')
-        .replace(/&/g, 'and')
-        .replace(/[':.,\-]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
 
 export class FileScanner {
 
@@ -449,8 +290,8 @@ export class FileScanner {
         logger.log('FileScanner', `scanAllSources called with ${sources.length} source(s)`);
         sources.forEach((s, i) => logger.log('FileScanner', `  Source[${i}]: type=${s.contentType} uri=${s.uri}`));
         this._cancelRequested = false;
-        store.dispatch(setIsScanning(true));
-        store.dispatch(setScanProgress({ phase: 'collecting', filesFound: 0, thumbnailsDone: 0, thumbnailsTotal: 0, metadataDone: 0, metadataTotal: 0 }));
+        librarySink.dispatch(setIsScanning(true));
+        scanProgressDispatcher.immediate({ phase: 'collecting', filesFound: 0, thumbnailsDone: 0, thumbnailsTotal: 0, metadataDone: 0, metadataTotal: 0 });
         try {
         const tvSources = sources.filter((s) => s.contentType === 'tv');
         const movieSources = sources.filter((s) => s.contentType === 'movie');
@@ -478,6 +319,10 @@ export class FileScanner {
         const tvPosterMap = new Map<string, string>();
         const allTvSmbData = new Map<string, SmbJsonData>();
         const allTvSmbThumbnails = new Map<string, Map<string, string>>();
+        // Sources whose root directory could not be read this scan (e.g. a
+        // disconnected storage device). Used below to carry forward previously
+        // scanned items from these sources as `unavailable` instead of dropping them.
+        const failedTvSourceUris = new Set<string>();
         for (const src of tvSources) {
             if (this._cancelRequested) {
                 logger.log('FileScanner', 'Scan cancelled before TV source');
@@ -485,8 +330,12 @@ export class FileScanner {
             }
             collectProgress.currentSourceIndex = sourceIndexByUri.get(src.uri) ?? 1;
             logger.log('FileScanner', `Scanning TV source (${collectProgress.currentSourceIndex}/${collectProgress.sourcesTotal}): ${src.uri}`);
-            const { files, posterMap, smbData, smbThumbnails } = await this.collectAllMediaFiles(src.uri, dirSemaphore, collectProgress, 'tv', src.metadataSource);
+            const { files, posterMap, smbData, smbThumbnails, rootAccessible } = await this.collectAllMediaFiles(src.uri, dirSemaphore, collectProgress, 'tv', src.metadataSource);
             logger.log('FileScanner', `  Found ${files.length} TV file(s) in source`);
+            if (!rootAccessible) {
+                logger.warn('FileScanner', `TV source unreachable, will preserve its previously scanned items as unavailable: ${src.uri}`);
+                failedTvSourceUris.add(src.uri);
+            }
             allTvFiles.push(...files);
             posterMap.forEach((uri, key) => { if (!tvPosterMap.has(key)) tvPosterMap.set(key, uri); });
             smbData.forEach((v, k) => { if (!allTvSmbData.has(k)) allTvSmbData.set(k, v); });
@@ -505,6 +354,7 @@ export class FileScanner {
         const allMovieFiles: IScannedFile[] = [];
         const moviePosterMap = new Map<string, string>();
         const allMovieSmbData = new Map<string, SmbJsonData>();
+        const failedMovieSourceUris = new Set<string>();
         for (const src of movieSources) {
             if (this._cancelRequested) {
                 logger.log('FileScanner', 'Scan cancelled before movie source');
@@ -512,8 +362,12 @@ export class FileScanner {
             }
             collectProgress.currentSourceIndex = sourceIndexByUri.get(src.uri) ?? 1;
             logger.log('FileScanner', `Scanning Movie source (${collectProgress.currentSourceIndex}/${collectProgress.sourcesTotal}): ${src.uri}`);
-            const { files, posterMap, smbData } = await this.collectAllMediaFiles(src.uri, dirSemaphore, collectProgress, 'movie', src.metadataSource);
+            const { files, posterMap, smbData, rootAccessible } = await this.collectAllMediaFiles(src.uri, dirSemaphore, collectProgress, 'movie', src.metadataSource);
             logger.log('FileScanner', `  Found ${files.length} movie file(s) in source`);
+            if (!rootAccessible) {
+                logger.warn('FileScanner', `Movie source unreachable, will preserve its previously scanned items as unavailable: ${src.uri}`);
+                failedMovieSourceUris.add(src.uri);
+            }
             allMovieFiles.push(...files);
             posterMap.forEach((uri, key) => { if (!moviePosterMap.has(key)) moviePosterMap.set(key, uri); });
             smbData.forEach((v, k) => { if (!allMovieSmbData.has(k)) allMovieSmbData.set(k, v); });
@@ -532,6 +386,7 @@ export class FileScanner {
         logger.log('FileScanner', `Audiobook sources: ${audiobookSources.length}`);
         const allAudiobookFiles: IScannedFile[] = [];
         const audiobookPosterMap = new Map<string, string>();
+        const failedAudiobookSourceUris = new Set<string>();
         for (const src of audiobookSources) {
             if (this._cancelRequested) {
                 logger.log('FileScanner', 'Scan cancelled before audiobook source');
@@ -539,8 +394,12 @@ export class FileScanner {
             }
             collectProgress.currentSourceIndex = sourceIndexByUri.get(src.uri) ?? 1;
             logger.log('FileScanner', `Scanning Audiobook source (${collectProgress.currentSourceIndex}/${collectProgress.sourcesTotal}): ${src.uri}`);
-            const { files, posterMap } = await this.collectAllMediaFiles(src.uri, dirSemaphore, collectProgress, 'audiobook');
+            const { files, posterMap, rootAccessible } = await this.collectAllMediaFiles(src.uri, dirSemaphore, collectProgress, 'audiobook');
             logger.log('FileScanner', `  Found ${files.length} audiobook file(s) in source`);
+            if (!rootAccessible) {
+                logger.warn('FileScanner', `Audiobook source unreachable, will preserve its previously scanned items as unavailable: ${src.uri}`);
+                failedAudiobookSourceUris.add(src.uri);
+            }
             allAudiobookFiles.push(...files);
             posterMap.forEach((uri, key) => { if (!audiobookPosterMap.has(key)) audiobookPosterMap.set(key, uri); });
         }
@@ -553,18 +412,56 @@ export class FileScanner {
         const audiobooks = this.buildAudiobookList(allAudiobookFiles, audiobookPosterMap);
         logger.log('FileScanner', `Built audiobook list with ${audiobooks.length} audiobook(s)`);
 
+        // Collect Personal videos (with their sidecars) from all personal sources
+        const personalSources = sources.filter((s) => s.contentType === 'personal');
+        logger.log('FileScanner', `Personal sources: ${personalSources.length}`);
+        const personal: IPersonalVideo[] = [];
+        const personalFolderPosterMap = new Map<string, string>();
+        const failedPersonalSourceUris = new Set<string>();
+        const seenPersonalPaths = new Set<string>();
+        for (const src of personalSources) {
+            if (this._cancelRequested) {
+                logger.log('FileScanner', 'Scan cancelled before personal source');
+                return;
+            }
+            collectProgress.currentSourceIndex = sourceIndexByUri.get(src.uri) ?? 1;
+            logger.log('FileScanner', `Scanning Personal source (${collectProgress.currentSourceIndex}/${collectProgress.sourcesTotal}): ${src.uri}`);
+            const { videos, folderPosters, rootAccessible } = await this.collectPersonalVideos(src.uri, dirSemaphore, collectProgress);
+            logger.log('FileScanner', `  Found ${videos.length} personal video(s) in source`);
+            if (!rootAccessible) {
+                logger.warn('FileScanner', `Personal source unreachable, will preserve its previously scanned items as unavailable: ${src.uri}`);
+                failedPersonalSourceUris.add(src.uri);
+            }
+            for (const video of videos) {
+                if (seenPersonalPaths.has(video.path)) continue;
+                seenPersonalPaths.add(video.path);
+                personal.push(video);
+            }
+            folderPosters.forEach((uri, key) => { if (!personalFolderPosterMap.has(key)) personalFolderPosterMap.set(key, uri); });
+        }
+
+        if (this._cancelRequested) {
+            logger.log('FileScanner', 'Scan cancelled after personal collection');
+            return;
+        }
+        logger.log('FileScanner', `Built personal list with ${personal.length} video(s)`);
+        // Videos found by this scan (excludes the unavailable ones carried forward below);
+        // these are the ones that can get frame thumbnails.
+        const scannedPersonal = [...personal];
+
         // Build a combined scan list for diagnostic purposes
         const allScanUris: string[] = [
             ...allTvFiles.map((f) => f.path),
             ...allMovieFiles.map((f) => f.path),
             ...allAudiobookFiles.map((f) => f.path),
+            ...personal.map((v) => v.path),
         ];
 
         // Carry over previously-fetched provider poster URIs and IDs into the freshly-built
         // library so that posters remain visible during the upcoming enrichment phase.
         // Without this, dispatching setMediaLibrary with a new library (which has no provider
         // data) causes all posters to vanish from the UI until enrichment re-downloads them.
-        const prevLibrary = store.getState().libraryReducer.mediaLibrary;
+        const prevLibrary = librarySink.getState().libraryReducer.mediaLibrary;
         for (const [showName, show] of Object.entries(mergedLibrary)) {
             const prev = prevLibrary[showName];
             if (!prev) continue;
@@ -619,7 +516,7 @@ export class FileScanner {
                 // Ignore errors; metadata will be re-fetched during enrichment.
             }
         }
-        const prevMovies = store.getState().libraryReducer.movies;
+        const prevMovies = librarySink.getState().libraryReducer.movies;
         const prevMovieByPath = new Map(prevMovies.map((m) => [m.path, m]));
         for (const movie of movies) {
             const prev = prevMovieByPath.get(movie.path);
@@ -645,7 +542,7 @@ export class FileScanner {
 
         // Carry over previously-fetched cover art and provider IDs for audiobooks so the
         // cover stays visible during the upcoming enrichment phase and matched IDs persist.
-        const prevAudiobooks = store.getState().libraryReducer.audiobooks ?? [];
+        const prevAudiobooks = librarySink.getState().libraryReducer.audiobooks ?? [];
         const prevAudiobookByKey = new Map(prevAudiobooks.map((a) => [a.folderKey, a]));
         for (const audiobook of audiobooks) {
             const prev = prevAudiobookByKey.get(audiobook.folderKey);
@@ -665,32 +562,121 @@ export class FileScanner {
             }
         }
 
+        // Carry over looked-up Personal metadata (online title/channel, downloaded thumbnail) so
+        // it stays visible and isn't re-fetched. Sidecar data found by this scan wins; the
+        // poster is only restored when the cached file still exists on disk.
+        const prevPersonal = librarySink.getState().libraryReducer.personal ?? [];
+        const prevPersonalByPath = new Map(prevPersonal.map((v) => [v.path, v]));
+        for (const video of personal) {
+            const prev = prevPersonalByPath.get(video.path);
+            if (!prev) continue;
+            try {
+                if (prev.firstDetected) video.firstDetected = prev.firstDetected;
+                if (prev.lastOpened !== undefined) video.lastOpened = prev.lastOpened;
+                if (!video.resolvedTitle && prev.resolvedTitle) video.resolvedTitle = prev.resolvedTitle;
+                if (!video.channel && prev.channel) video.channel = prev.channel;
+                if (!video.description && prev.description) video.description = prev.description;
+                if (!video.uploadDate && prev.uploadDate) video.uploadDate = prev.uploadDate;
+                if (!video.youtubeId && prev.youtubeId) video.youtubeId = prev.youtubeId;
+                if (prev.poster && !video.poster && new File(prev.poster).exists) {
+                    video.poster = prev.poster;
+                }
+            } catch {
+                // Ignore file-existence errors; the thumbnail will be re-fetched during enrichment.
+            }
+        }
+
+        // Preserve shows/movies/audiobooks from sources that failed to enumerate this
+        // scan (e.g. a disconnected storage device) instead of letting the dispatches
+        // below wipe them out just because they're absent from this scan's fresh build.
+        // An item is only restored when its originating source is known to have failed;
+        // items scanned before `sourceUri` existed fall back to "restore only if every
+        // source of that content type failed", since that is the only case where we can
+        // be sure a missing legacy item wasn't simply deleted from a still-reachable source.
+        if (failedTvSourceUris.size > 0) {
+            const allTvSourcesFailed = failedTvSourceUris.size === tvSources.length;
+            for (const [showName, prevShow] of Object.entries(prevLibrary)) {
+                if (mergedLibrary[showName]) continue;
+                const belongsToFailedSource = prevShow.sourceUri ? failedTvSourceUris.has(prevShow.sourceUri) : allTvSourcesFailed;
+                if (belongsToFailedSource) {
+                    mergedLibrary[showName] = { ...prevShow, unavailable: true };
+                }
+            }
+        }
+        if (failedMovieSourceUris.size > 0) {
+            const allMovieSourcesFailed = failedMovieSourceUris.size === movieSources.length;
+            const moviePaths = new Set(movies.map((m) => m.path));
+            for (const prevMovie of prevMovies) {
+                if (moviePaths.has(prevMovie.path)) continue;
+                const belongsToFailedSource = prevMovie.sourceUri ? failedMovieSourceUris.has(prevMovie.sourceUri) : allMovieSourcesFailed;
+                if (belongsToFailedSource) {
+                    movies.push({ ...prevMovie, unavailable: true });
+                }
+            }
+        }
+        if (failedAudiobookSourceUris.size > 0) {
+            const allAudiobookSourcesFailed = failedAudiobookSourceUris.size === audiobookSources.length;
+            const audiobookKeys = new Set(audiobooks.map((a) => a.folderKey));
+            for (const prevAudiobook of prevAudiobooks) {
+                if (audiobookKeys.has(prevAudiobook.folderKey)) continue;
+                const belongsToFailedSource = prevAudiobook.sourceUri ? failedAudiobookSourceUris.has(prevAudiobook.sourceUri) : allAudiobookSourcesFailed;
+                if (belongsToFailedSource) {
+                    audiobooks.push({ ...prevAudiobook, unavailable: true });
+                }
+            }
+        }
+
+        if (failedPersonalSourceUris.size > 0) {
+            const allPersonalSourcesFailed = failedPersonalSourceUris.size === personalSources.length;
+            const personalPaths = new Set(personal.map((v) => v.path));
+            // Folders (and their ancestors) of the carried-forward videos keep their folder poster.
+            const carriedFolderKeys = new Set<string>();
+            for (const prevVideo of prevPersonal) {
+                if (personalPaths.has(prevVideo.path)) continue;
+                const belongsToFailedSource = prevVideo.sourceUri ? failedPersonalSourceUris.has(prevVideo.sourceUri) : allPersonalSourcesFailed;
+                if (belongsToFailedSource) {
+                    personal.push({ ...prevVideo, unavailable: true });
+                    for (let depth = 0; depth <= prevVideo.folderPath.length; depth++) {
+                        carriedFolderKeys.add(personalFolderKey(prevVideo.folderPath.slice(0, depth)));
+                    }
+                }
+            }
+            const prevFolderPosters = librarySink.getState().libraryReducer.personalFolderPosters ?? {};
+            for (const [key, uri] of Object.entries(prevFolderPosters)) {
+                if (carriedFolderKeys.has(key) && !personalFolderPosterMap.has(key)) personalFolderPosterMap.set(key, uri);
+            }
+        }
+
         // Dispatch a final "collecting done" progress update with the exact total before
         // dispatching the library data, so the UI can show the correct file count.
-        store.dispatch(setScanProgress({ phase: 'collecting', filesFound: allScanUris.length, thumbnailsDone: 0, thumbnailsTotal: 0, metadataDone: 0, metadataTotal: 0 }));
-        store.dispatch(setScanList(allScanUris));
-        store.dispatch(setMediaLibrary(mergedLibrary));
-        store.dispatch(setMovies(movies));
-        store.dispatch(setAudiobooks(audiobooks));
+        scanProgressDispatcher.immediate({ phase: 'collecting', filesFound: allScanUris.length, thumbnailsDone: 0, thumbnailsTotal: 0, metadataDone: 0, metadataTotal: 0 });
+        librarySink.dispatch(setMediaLibrary(mergedLibrary));
+        librarySink.dispatch(setMovies(movies));
+        librarySink.dispatch(setAudiobooks(audiobooks));
+        librarySink.dispatch(setPersonal(personal));
+        librarySink.dispatch(setPersonalFolderPosters(Object.fromEntries(personalFolderPosterMap)));
         logger.log('FileScanner', `Scan complete. Total media files dispatched: ${allScanUris.length}`);
 
         // Enrich library with metadata posters if any provider key is configured.
         // Awaited so that isScanning stays true (and progress is visible) for the
         // full duration of enrichment; setIsScanning(false) fires in the finally block.
-        const settings = store.getState().settingsReducer;
+        const settings = librarySink.getState().settingsReducer;
         const enablePosterFetching = settings.enablePosterFetching ?? true;
         const hasAnyProviderKey = !!(settings.tmdbApiKey || settings.tvdbApiKey);
         // Audiobook cover art comes from the keyless iTunes Search API, so enrichment
         // is worth running whenever poster fetching is on and any audiobooks exist,
-        // even without a TMDB/TVDB key.
+        // even without a TMDB/TVDB key. Likewise Personal videos with a YouTube id get their
+        // title/channel/thumbnail from keyless YouTube endpoints.
         const hasAudiobooks = audiobooks.length > 0;
-        if (!this._cancelRequested && enablePosterFetching && (hasAnyProviderKey || hasAudiobooks)) {
+        const hasPersonalYoutube = personal.some((v) => v.youtubeId);
+        if (!this._cancelRequested && enablePosterFetching && (hasAnyProviderKey || hasAudiobooks || hasPersonalYoutube)) {
             logger.log('FileScanner', 'Starting metadata enrichment');
-            const currentLibrary = store.getState().libraryReducer.mediaLibrary;
-            const currentMovies = store.getState().libraryReducer.movies;
-            const currentAudiobooks = store.getState().libraryReducer.audiobooks;
+            const currentLibrary = librarySink.getState().libraryReducer.mediaLibrary;
+            const currentMovies = librarySink.getState().libraryReducer.movies;
+            const currentAudiobooks = librarySink.getState().libraryReducer.audiobooks;
+            const currentPersonal = librarySink.getState().libraryReducer.personal ?? [];
             try {
-                await MetadataService.getInstance().enrichAll(currentLibrary, currentMovies, currentAudiobooks, () => this._cancelRequested);
+                await MetadataService.getInstance().enrichAll(currentLibrary, currentMovies, currentAudiobooks, () => this._cancelRequested, currentPersonal);
             } catch (e) {
                 logger.error('FileScanner', 'Metadata enrichment failed', e);
             }
@@ -707,8 +693,9 @@ export class FileScanner {
         const allMediaFiles: IMediaObject[] = [
             ...allTvFiles.map(({ relativePathParts, ...obj }) => obj),
             ...allMovieFiles.map(({ relativePathParts, ...obj }) => obj),
+            ...scannedPersonal,
         ];
-        const enableThumbnailGeneration = store.getState().settingsReducer.enableThumbnailGeneration ?? false;
+        const enableThumbnailGeneration = librarySink.getState().settingsReducer.enableThumbnailGeneration ?? false;
         if (!this._cancelRequested && enableThumbnailGeneration) {
             // Load the on-disk thumbnail index and pre-populate the cache with persistent URIs.
             // This must run before filtering uncached files so already-persisted thumbnails
@@ -717,57 +704,7 @@ export class FileScanner {
             const uncached = allMediaFiles.filter((m) => !thumbnailCache.has(m.path));
             logger.log('FileScanner', `Generating thumbnails for ${uncached.length} uncached file(s) (${allMediaFiles.length - uncached.length} already cached)`);
             if (uncached.length > 0) {
-                let thumbSuccess = 0;
-                let thumbFail = 0;
-                let thumbCompleted = 0;
-                const thumbTotal = uncached.length;
-                // Announce the thumbnail phase so the UI can show a progress bar.
-                // Only entered when there is at least one thumbnail to generate,
-                // so thumbnailsTotal is always > 0 here.
-                store.dispatch(setScanProgress({ phase: 'thumbnails', filesFound: allMediaFiles.length, thumbnailsDone: 0, thumbnailsTotal: thumbTotal, metadataDone: 0, metadataTotal: 0 }));
-                await Promise.allSettled(
-                    uncached.map(async (media) => {
-                        // Skip cancelled items before acquiring the semaphore so we
-                        // don't needlessly hold a concurrency slot.
-                        if (this._cancelRequested) return;
-                        // Throttle concurrency so weaker devices are not overwhelmed.
-                        await thumbSemaphore.acquire();
-                        try {
-                            if (this._cancelRequested) {
-                                return;
-                            }
-                            const thumbnail = await this.generateThumbnail(media.path);
-                            if (!thumbnail) {
-                                throw new Error('No thumbnail returned by expo-video');
-                            }
-                            // Attempt to persist the thumbnail to disk so it survives restarts.
-                            const diskUri = await this.persistThumbnail(media.path, thumbnail);
-                            if (diskUri) {
-                                thumbnailCache.set(media.path, diskUri);
-                                diskIndex[media.path] = diskUri;
-                            } else {
-                                // Disk-persist failed; keep the VideoThumbnail for this session only.
-                                thumbnailCache.set(media.path, thumbnail);
-                            }
-                            thumbSuccess++;
-                        } catch (e) {
-                            thumbFail++;
-                            logger.warn('FileScanner', `Thumbnail failed for ${media.filename}`, e);
-                        } finally {
-                            thumbSemaphore.release();
-                            thumbCompleted++;
-                            store.dispatch(setScanProgress({
-                                phase: 'thumbnails',
-                                filesFound: allMediaFiles.length,
-                                thumbnailsDone: thumbCompleted,
-                                thumbnailsTotal: thumbTotal,
-                                metadataDone: 0,
-                                metadataTotal: 0,
-                            }));
-                        }
-                    }),
-                );
-                logger.log('FileScanner', `Thumbnail generation done: ${thumbSuccess} succeeded, ${thumbFail} failed`);
+                await this.generateThumbnailsFor(uncached, diskIndex, thumbSemaphore, allMediaFiles.length);
                 // Persist the updated index (existing entries + any newly generated ones).
                 saveThumbnailIndex(diskIndex);
             } else {
@@ -780,7 +717,149 @@ export class FileScanner {
             logger.error('FileScanner', `scanAllSources threw an error`, e);
             throw e;
         } finally {
-            store.dispatch(setIsScanning(false));
+            // Drop any pending trailing tick so it can't land after the reset below.
+            scanProgressDispatcher.cancel();
+            librarySink.dispatch(setIsScanning(false));
+        }
+    }
+
+    /**
+     * Generates and persists a thumbnail for each of the given media files, honouring
+     * `thumbSemaphore` for concurrency and dispatching `thumbnails`-phase progress as
+     * each file completes.  `diskIndex` is mutated in place with any newly persisted
+     * URIs; the caller is responsible for writing it back via {@link saveThumbnailIndex}.
+     *
+     * @param files      Media files to generate thumbnails for (already filtered by the caller).
+     * @param diskIndex  Thumbnail index to record newly persisted URIs in.
+     * @param thumbSemaphore Concurrency limiter shared with the calling operation.
+     * @param filesFound Value to report as `filesFound` in the progress banner.
+     */
+    private async generateThumbnailsFor(
+        files: { path: string; filename: string }[],
+        diskIndex: ThumbnailIndex,
+        thumbSemaphore: Semaphore,
+        filesFound: number,
+    ): Promise<void> {
+        let thumbSuccess = 0;
+        let thumbFail = 0;
+        let thumbCompleted = 0;
+        const thumbTotal = files.length;
+        // Announce the thumbnail phase so the UI can show a progress bar. Callers only
+        // invoke this with at least one file, so thumbnailsTotal is always > 0 here.
+        scanProgressDispatcher.immediate({ phase: 'thumbnails', filesFound, thumbnailsDone: 0, thumbnailsTotal: thumbTotal, metadataDone: 0, metadataTotal: 0 });
+        await Promise.allSettled(
+            files.map(async (media) => {
+                // Skip cancelled items before acquiring the semaphore so we
+                // don't needlessly hold a concurrency slot.
+                if (this._cancelRequested) return;
+                // Throttle concurrency so weaker devices are not overwhelmed.
+                await thumbSemaphore.acquire();
+                try {
+                    if (this._cancelRequested) {
+                        return;
+                    }
+                    const thumbnail = await this.generateThumbnail(media.path);
+                    if (!thumbnail) {
+                        throw new Error('No thumbnail returned by expo-video');
+                    }
+                    // Attempt to persist the thumbnail to disk so it survives restarts.
+                    const diskUri = await this.persistThumbnail(media.path, thumbnail);
+                    if (diskUri) {
+                        thumbnailCache.set(media.path, diskUri);
+                        diskIndex[media.path] = diskUri;
+                    } else {
+                        // Disk-persist failed; keep the VideoThumbnail for this session only.
+                        thumbnailCache.set(media.path, thumbnail);
+                    }
+                    thumbSuccess++;
+                } catch (e) {
+                    thumbFail++;
+                    logger.warn('FileScanner', `Thumbnail failed for ${media.filename}`, e);
+                } finally {
+                    thumbSemaphore.release();
+                    thumbCompleted++;
+                    scanProgressDispatcher.throttled({
+                        phase: 'thumbnails',
+                        filesFound,
+                        thumbnailsDone: thumbCompleted,
+                        thumbnailsTotal: thumbTotal,
+                        metadataDone: 0,
+                        metadataTotal: 0,
+                    });
+                }
+            }),
+        );
+        // Make sure the last throttled tick (the true final count) reaches the UI.
+        scanProgressDispatcher.flush();
+        logger.log('FileScanner', `Thumbnail generation done: ${thumbSuccess} succeeded, ${thumbFail} failed`);
+    }
+
+    /**
+     * Force-regenerates video thumbnails for a specific set of media files, discarding any
+     * cached thumbnail first so the normal "already cached" skip does not apply.
+     *
+     * Unlike the scan-time pass this deliberately ignores the `enableThumbnailGeneration`
+     * setting: it only runs in response to an explicit user request for these files.
+     * Progress is reported through the same scan banner, so {@link cancelScan} aborts it.
+     */
+    async regenerateThumbnailsFor(files: { path: string; filename: string }[]): Promise<void> {
+        logger.log('FileScanner', `regenerateThumbnailsFor: ${files.length} file(s) requested`);
+        if (files.length === 0) return;
+        this._cancelRequested = false;
+        librarySink.dispatch(setIsScanning(true));
+        try {
+            const diskIndex = loadThumbnailIndex();
+            // Drop the cached entry and delete the persisted JPEG for each file, otherwise
+            // persistThumbnail() would short-circuit on the existing file and we'd re-cache
+            // the very thumbnail the user asked to replace.
+            for (const media of files) {
+                thumbnailCache.delete(media.path);
+                const existingUri = diskIndex[media.path];
+                delete diskIndex[media.path];
+                const candidates = [existingUri, new File(THUMBNAILS_DIR, thumbnailFilename(media.path)).uri];
+                for (const uri of candidates) {
+                    if (!uri) continue;
+                    try {
+                        const file = new File(uri);
+                        if (file.exists) file.delete();
+                    } catch (e) {
+                        logger.warn('FileScanner', `Failed to delete stale thumbnail ${uri}`, e);
+                    }
+                }
+            }
+            await this.generateThumbnailsFor(files, diskIndex, new Semaphore(MAX_CONCURRENT_THUMBNAILS), files.length);
+            saveThumbnailIndex(diskIndex);
+        } catch (e) {
+            logger.error('FileScanner', 'regenerateThumbnailsFor threw an error', e);
+            throw e;
+        } finally {
+            // Drop any pending trailing tick so it can't land after the reset below.
+            scanProgressDispatcher.cancel();
+            librarySink.dispatch(setIsScanning(false));
+        }
+    }
+
+    /**
+     * Force-refetches provider metadata for a specific set of shows, movies and Personal videos.
+     *
+     * The caller is expected to have already cleared the cached poster/still state for
+     * these items (MetadataService skips anything that still has a cached poster on disk).
+     * Progress is reported through the same scan banner, so {@link cancelScan} aborts it.
+     */
+    async refetchMetadataFor(showNames: string[], moviePaths: string[], personalPaths: string[] = []): Promise<void> {
+        logger.log('FileScanner', `refetchMetadataFor: ${showNames.length} show(s), ${moviePaths.length} movie(s), ${personalPaths.length} personal video(s)`);
+        if (showNames.length === 0 && moviePaths.length === 0 && personalPaths.length === 0) return;
+        this._cancelRequested = false;
+        librarySink.dispatch(setIsScanning(true));
+        try {
+            await MetadataService.getInstance().enrichSelection(showNames, moviePaths, () => this._cancelRequested, personalPaths);
+        } catch (e) {
+            logger.error('FileScanner', 'refetchMetadataFor threw an error', e);
+            throw e;
+        } finally {
+            // Drop any pending trailing tick so it can't land after the reset below.
+            scanProgressDispatcher.cancel();
+            librarySink.dispatch(setIsScanning(false));
         }
     }
 
@@ -795,7 +874,7 @@ export class FileScanner {
                         const ext = dotIdx !== -1 ? filename.substring(dotIdx).toLowerCase() : '';
 
                         // SAF entry metadata is unreliable; infer obvious file types by extension.
-                        const isDirectory = !this.isMediaFile(filename) && !NON_DIRECTORY_EXTENSIONS.has(ext);
+                        const isDirectory = !isMediaFile(filename) && !NON_DIRECTORY_EXTENSIONS.has(ext);
 
                         return {
                                 ids: { tvdb: null, imdb: null, tmdb: null },
@@ -814,7 +893,6 @@ export class FileScanner {
           return c;
         });
 
-        store.dispatch(setScanList(filtered.map(f => f.path)));
         logger.log('FileScanner', `scanFolder filtered to ${filtered.length} item(s)`);
 
         // Recursively collect all media files and build the library
@@ -826,7 +904,7 @@ export class FileScanner {
             undefined,
         );
         const library = this.buildLibrary(allMediaFiles, posterMap, smbData, smbThumbnails);
-        store.dispatch(setMediaLibrary(library));
+        librarySink.dispatch(setMediaLibrary(library));
 
         return filtered;
     }
@@ -839,7 +917,7 @@ export class FileScanner {
         progress: { filesFound: number; currentSourceIndex: number; sourcesTotal: number },
         sourceType: 'tv' | 'movie' | 'audiobook' = 'tv',
         metadataSource?: dataSources,
-    ): Promise<{ files: IScannedFile[]; posterMap: Map<string, string>; smbData: Map<string, SmbJsonData>; smbThumbnails: Map<string, Map<string, string>> }> {
+    ): Promise<{ files: IScannedFile[]; posterMap: Map<string, string>; smbData: Map<string, SmbJsonData>; smbThumbnails: Map<string, Map<string, string>>; rootAccessible: boolean }> {
         const result: IScannedFile[] = [];
         const posterMap = new Map<string, string>();
         const streamState: StreamState = {
@@ -850,16 +928,19 @@ export class FileScanner {
             metadataSource,
             smbData: new Map(),
             smbThumbnails: new Map(),
+            rootAccessible: true,
         };
         await this.recursiveCollect(rootDirectory, [], result, posterMap, 0, dirSemaphore, progress, streamState);
-        // Stamp the source-level metadata provider on every collected file so
-        // buildLibrary and buildMovieList can propagate it to show/movie entries.
-        if (metadataSource) {
-            for (const f of result) f.metadataSource = metadataSource;
+        // Stamp the source-level metadata provider and originating source URI on every
+        // collected file so buildLibrary/buildMovieList/buildAudiobookList can propagate
+        // them to show/movie/audiobook entries.
+        for (const f of result) {
+            if (metadataSource) f.metadataSource = metadataSource;
+            f.sourceUri = rootDirectory;
         }
         // Flush any remaining buffered items that did not reach the batch threshold
         this.flushStreamBatch(streamState, posterMap);
-        return { files: result, posterMap, smbData: streamState.smbData, smbThumbnails: streamState.smbThumbnails };
+        return { files: result, posterMap, smbData: streamState.smbData, smbThumbnails: streamState.smbThumbnails, rootAccessible: streamState.rootAccessible };
     }
 
     private async recursiveCollect(
@@ -887,6 +968,11 @@ export class FileScanner {
             contents = await StorageAccessFramework.readDirectoryAsync(directory);
         } catch (e) {
             logger.warn('FileScanner', `Cannot read directory (depth=${depth}): ${directory}`, e);
+            if (depth === 0) {
+                // The source root itself is unreadable (e.g. the storage device is
+                // disconnected) rather than some deeper subfolder having been removed.
+                streamState.rootAccessible = false;
+            }
             return; // Directory not accessible
         } finally {
             dirSemaphore.release();
@@ -896,7 +982,7 @@ export class FileScanner {
         // Subdirectories to recurse into, collected during the synchronous pass
         // over this directory's entries so that we can fan them out in parallel
         // after processing all files at the current level.
-        const subdirs: Array<{ uri: string; pathParts: string[] }> = [];
+        const subdirs: { uri: string; pathParts: string[] }[] = [];
 
         for (let i = 0; i < contents.length; i++) {
             const resolvedUri = contents[i];
@@ -905,7 +991,7 @@ export class FileScanner {
 
             if (filename.charAt(0) === '.') continue; // Skip hidden entries
 
-            if (this.isMediaFile(filename, streamState.sourceType)) {
+            if (isMediaFile(filename, streamState.sourceType)) {
                 const file: IScannedFile = {
                     ids: { tvdb: null, imdb: null, tmdb: null },
                     title: '',
@@ -927,7 +1013,7 @@ export class FileScanner {
                 // scanAllSources once all sources have been collected.
                 progress.filesFound++;
                 if (progress.filesFound % PROGRESS_DISPATCH_INTERVAL === 0) {
-                    store.dispatch(setScanProgress({
+                    scanProgressDispatcher.throttled({
                         phase: 'collecting',
                         filesFound: progress.filesFound,
                         thumbnailsDone: 0,
@@ -936,7 +1022,7 @@ export class FileScanner {
                         metadataTotal: 0,
                         currentSourceIndex: progress.sourcesTotal > 1 ? progress.currentSourceIndex : undefined,
                         sourcesTotal: progress.sourcesTotal > 1 ? progress.sourcesTotal : undefined,
-                    }));
+                    });
                     // Flush the stream batch so the UI shows newly discovered items.
                     this.flushStreamBatch(streamState, posterMap);
                 }
@@ -962,7 +1048,7 @@ export class FileScanner {
                             if (streamState.sourceType === 'tv') {
                                 // The library key uses the normalized show name, not the raw folder name.
                                 const normalizedKey = normalizeShowName(folderKey).name;
-                                store.dispatch(updateShowPoster({ showName: normalizedKey, poster: localUri }));
+                                librarySink.dispatch(updateShowPoster({ showName: normalizedKey, poster: localUri }));
                             } else if (streamState.sourceType === 'audiobook') {
                                 // Audiobooks are built and dispatched after collection, so the
                                 // poster is applied via buildAudiobookList from posterMap; no
@@ -970,7 +1056,7 @@ export class FileScanner {
                             } else {
                                 // Update any movies already flushed to Redux for this folder.
                                 for (const path of streamState.moviePathsByFolder.get(folderKey) ?? []) {
-                                    store.dispatch(setMoviePoster({ path, poster: localUri }));
+                                    librarySink.dispatch(setMoviePoster({ path, poster: localUri }));
                                 }
                                 // Back-fill the poster for buffered movies not yet dispatched.
                                 for (let i = 0; i < streamState.movieBatch.length; i++) {
@@ -1062,11 +1148,167 @@ export class FileScanner {
         );
     }
 
-    private isMediaFile(filename: string, sourceType: 'tv' | 'movie' | 'audiobook' = 'tv'): boolean {
-        const dotIndex = filename.lastIndexOf('.');
-        if (dotIndex === -1) return false;
-        const ext = filename.substring(dotIndex).toLowerCase();
-        return sourceType === 'audiobook' ? AUDIO_EXTENSIONS.has(ext) : VIDEO_EXTENSIONS.has(ext);
+    // ─── Personal collection ─────────────────────────────────────────────────
+
+    /**
+     * Walks one Personal source and builds its videos directly (rather than via the TV/movie
+     * streaming path): video files only, each with the sidecars found beside it — an image
+     * (`<base>.jpg` / `<base>-thumb.jpg`), a yt-dlp `<base>.info.json`, and a YouTube id from
+     * the filename — plus the folder posters (`folder.jpg` etc.) keyed by `personalFolderKey`.
+     * `rootAccessible` is false when the source root itself could not be read.
+     */
+    private async collectPersonalVideos(
+        rootDirectory: string,
+        dirSemaphore: Semaphore,
+        progress: { filesFound: number; currentSourceIndex: number; sourcesTotal: number },
+    ): Promise<{ videos: IPersonalVideo[]; folderPosters: Map<string, string>; rootAccessible: boolean }> {
+        const state = { rootDirectory, videos: [] as IPersonalVideo[], folderPosters: new Map<string, string>(), rootAccessible: true };
+        await this.recursiveCollectPersonal(rootDirectory, [], 0, dirSemaphore, progress, state);
+        return { videos: state.videos, folderPosters: state.folderPosters, rootAccessible: state.rootAccessible };
+    }
+
+    private async recursiveCollectPersonal(
+        directory: string,
+        folderPath: string[],
+        depth: number,
+        dirSemaphore: Semaphore,
+        progress: { filesFound: number; currentSourceIndex: number; sourcesTotal: number },
+        state: { rootDirectory: string; videos: IPersonalVideo[]; folderPosters: Map<string, string>; rootAccessible: boolean },
+    ): Promise<void> {
+        if (depth > MAX_SCAN_DEPTH) {
+            logger.warn('FileScanner', `Max scan depth (${MAX_SCAN_DEPTH}) reached at: ${directory}`);
+            return;
+        }
+        if (this._cancelRequested) return;
+
+        let contents: string[];
+        await dirSemaphore.acquire();
+        try {
+            contents = await StorageAccessFramework.readDirectoryAsync(directory);
+        } catch (e) {
+            logger.warn('FileScanner', `Cannot read directory (depth=${depth}): ${directory}`, e);
+            if (depth === 0) state.rootAccessible = false;
+            return;
+        } finally {
+            dirSemaphore.release();
+        }
+        logger.log('FileScanner', `Scanning personal dir (depth=${depth}, ${contents.length} entries): ${decodeURIComponent(directory).split('/').slice(-2).join('/')}`);
+
+        const entries = contents
+            .map((resolvedUri) => {
+                const uri = decodeURIComponent(resolvedUri);
+                return { resolvedUri, uri, name: uri.substring(uri.lastIndexOf('/') + 1) };
+            })
+            .filter((entry) => entry.name.charAt(0) !== '.');
+        const siblingNames = entries.map((entry) => entry.name);
+        const uriByName = new Map(entries.map((entry) => [entry.name, entry.resolvedUri]));
+        const folderKey = personalFolderKey(folderPath);
+        const subdirs: { uri: string; name: string }[] = [];
+
+        for (const { resolvedUri, uri, name } of entries) {
+            if (this._cancelRequested) return;
+            const dotIdx = name.lastIndexOf('.');
+            const ext = dotIdx !== -1 ? name.substring(dotIdx).toLowerCase() : '';
+
+            if (VIDEO_EXTENSIONS.has(ext)) {
+                const title = personalTitleFromFilename(name);
+                const video: IPersonalVideo = {
+                    ids: { tvdb: null, imdb: null, tmdb: null },
+                    title,
+                    scannedTitle: title,
+                    episodeNumber: 0,
+                    filename: name,
+                    path: resolvedUri,
+                    parsedPath: uri,
+                    isDirectory: false,
+                    poster: '',
+                    folderPath,
+                    sourceUri: state.rootDirectory,
+                    firstDetected: Date.now(),
+                };
+                const youtubeId = extractYoutubeId(name);
+                if (youtubeId) video.youtubeId = youtubeId;
+                await this.applyPersonalSidecars(video, siblingNames, uriByName);
+                state.videos.push(video);
+
+                progress.filesFound++;
+                if (progress.filesFound % PROGRESS_DISPATCH_INTERVAL === 0) {
+                    scanProgressDispatcher.throttled({
+                        phase: 'collecting',
+                        filesFound: progress.filesFound,
+                        thumbnailsDone: 0,
+                        thumbnailsTotal: 0,
+                        metadataDone: 0,
+                        metadataTotal: 0,
+                        currentSourceIndex: progress.sourcesTotal > 1 ? progress.currentSourceIndex : undefined,
+                        sourcesTotal: progress.sourcesTotal > 1 ? progress.sourcesTotal : undefined,
+                    });
+                }
+                continue;
+            }
+
+            // A folder image (folder.jpg, poster.jpg, ...) becomes the folder tile's image;
+            // only the first one found per folder key is used.
+            if (POSTER_FILENAMES.has(name.toLowerCase())) {
+                if (!state.folderPosters.has(folderKey)) {
+                    try {
+                        state.folderPosters.set(folderKey, await copyLocalPoster(resolvedUri, `personal_folder_${pathHash(folderKey)}`));
+                        logger.log('FileScanner', `Local poster found for personal folder "${folderKey || '/'}": ${name}`);
+                    } catch (e) {
+                        logger.warn('FileScanner', `Failed to copy local poster for personal folder "${folderKey || '/'}"`, e);
+                    }
+                }
+                continue;
+            }
+
+            // Audio, images, info.json, smb.json, smb_thumb_*, subtitles... are never directories.
+            if (NON_DIRECTORY_EXTENSIONS.has(ext) || AUDIO_EXTENSIONS.has(ext) || PERSONAL_NON_DIRECTORY_EXTENSIONS.has(ext)) continue;
+
+            subdirs.push({ uri: resolvedUri, name });
+        }
+
+        await Promise.allSettled(
+            subdirs.map(({ uri, name }) =>
+                this.recursiveCollectPersonal(uri, [...folderPath, name], depth + 1, dirSemaphore, progress, state),
+            ),
+        );
+    }
+
+    /**
+     * Fills `video` from the sidecars beside it: the yt-dlp `.info.json` (title, channel,
+     * description, upload date and, for YouTube downloads, the video id) and an image copied
+     * into persistent storage as its poster. A failure in either is logged and skipped.
+     */
+    private async applyPersonalSidecars(video: IPersonalVideo, siblingNames: string[], uriByName: Map<string, string>): Promise<void> {
+        const { image, infoJson } = matchPersonalSidecars(video.filename, siblingNames);
+
+        const infoUri = infoJson ? uriByName.get(infoJson) : undefined;
+        if (infoUri) {
+            try {
+                const info = parseYtDlpInfoJson(await StorageAccessFramework.readAsStringAsync(infoUri));
+                if (info) {
+                    if (info.title) video.resolvedTitle = info.title;
+                    if (info.channel) video.channel = info.channel;
+                    if (info.description) video.description = info.description;
+                    if (info.uploadDate) video.uploadDate = info.uploadDate;
+                    // The extractor's id is more reliable than one guessed from the filename.
+                    if (info.isYoutube && info.id) video.youtubeId = info.id;
+                } else {
+                    logger.warn('FileScanner', `Ignoring unparseable info.json for "${video.filename}"`);
+                }
+            } catch (e) {
+                logger.warn('FileScanner', `Failed to read info.json for "${video.filename}"`, e);
+            }
+        }
+
+        const imageUri = image ? uriByName.get(image) : undefined;
+        if (imageUri) {
+            try {
+                video.poster = await copyLocalPoster(imageUri, `personal_${pathHash(video.parsedPath)}`);
+            } catch (e) {
+                logger.warn('FileScanner', `Failed to copy sidecar image for "${video.filename}"`, e);
+            }
+        }
     }
 
     /**
@@ -1089,7 +1331,7 @@ export class FileScanner {
             const { showName, rawShowName, showYear, season, episode, title } = metadata;
             const folderPoster = folderKey ? (posterMap.get(folderKey) ?? '') : '';
             const seasonKey = `s${String(season).padStart(2, '0')}`;
-            const episodeKey = `e${String(episode).padStart(2, '0')}`;
+            const episodeKey = episodeKeyFor(episode);
             const { relativePathParts: _, ...mediaObj } = file;
             streamState.episodeBatch.push({
                 showName,
@@ -1128,7 +1370,7 @@ export class FileScanner {
      */
     private flushStreamBatch(streamState: StreamState, posterMap: Map<string, string>): void {
         if (streamState.episodeBatch.length > 0) {
-            store.dispatch(mergeEpisodeBatch([...streamState.episodeBatch]));
+            librarySink.dispatch(mergeEpisodeBatch([...streamState.episodeBatch]));
             streamState.episodeBatch.length = 0;
         }
         if (streamState.movieBatch.length > 0) {
@@ -1138,7 +1380,7 @@ export class FileScanner {
                 const latestPoster = posterMap.get(folderKey);
                 return latestPoster ? { ...movie, poster: latestPoster } : movie;
             });
-            store.dispatch(appendMovieBatch(movies));
+            librarySink.dispatch(appendMovieBatch(movies));
             // Register these paths so future poster-copy events can update them.
             for (const { movie, folderKey } of streamState.movieBatch) {
                 const paths = streamState.moviePathsByFolder.get(folderKey);
@@ -1295,6 +1537,7 @@ export class FileScanner {
                 files: audiobookFiles,
                 poster: (folderPath !== '' ? posterMap?.get(folderPath) : undefined) ?? '',
                 firstDetected: Date.now(),
+                sourceUri: first.sourceUri,
             });
         }
 
@@ -1326,6 +1569,7 @@ export class FileScanner {
                     seasons: {},
                     rawNames: rawShowName !== showName ? [rawShowName] : [],
                     metadataSource: file.metadataSource,
+                    sourceUri: file.sourceUri,
                 };
                 // Apply IDs and metadata source from smb.json when present.
                 // These are overwritten by API-fetched IDs during enrichment.
@@ -1363,9 +1607,21 @@ export class FileScanner {
                 };
             }
 
-            const episodeKey = `e${String(episode).padStart(2, '0')}`;
+            const episodes = library[showName].seasons[seasonKey].episodes;
+            let episodeKey = episodeKeyFor(episode);
+            if (episode === 0 && episodes[episodeKey] && episodes[episodeKey].parsedPath !== file.parsedPath) {
+                // Several files with no episode number in one season: the first keeps "e00" (so a
+                // genuine E00 still matches smb.json / smb_thumb_ entries), the rest get a
+                // filename-derived key, plus "-2", "-3"... if two share a name in different
+                // subfolders.  The same file seen twice (overlapping sources) is still skipped.
+                const baseKey = unnumberedEpisodeKey(file.filename);
+                episodeKey = baseKey;
+                for (let n = 2; episodes[episodeKey] && episodes[episodeKey].parsedPath !== file.parsedPath; n++) {
+                    episodeKey = `${baseKey}-${n}`;
+                }
+            }
             // Avoid overwriting an existing entry with the same key
-            if (!library[showName].seasons[seasonKey].episodes[episodeKey]) {
+            if (!episodes[episodeKey]) {
                 // Strip the internal relativePathParts field before storing
                 const { relativePathParts, ...mediaObj } = file;
                 const resolvedTitle = title || file.filename;
@@ -1391,7 +1647,7 @@ export class FileScanner {
                     const thumbUri = thumbMap?.get(`${seasonKey}:${episodeKey}`);
                     if (thumbUri && !ep.resolvedThumbnail) ep.resolvedThumbnail = thumbUri;
                 }
-                library[showName].seasons[seasonKey].episodes[episodeKey] = ep;
+                episodes[episodeKey] = ep;
             }
         }
 
@@ -1400,119 +1656,14 @@ export class FileScanner {
 
     private parseMediaFile(file: IScannedFile): ParsedMetadata | null {
         // Filename-based parsing takes priority (e.g. ShowName.S01E05.mkv)
-        const fromFilename = this.parseFilename(file.filename);
+        const fromFilename = parseFilename(file.filename);
         if (fromFilename) return fromFilename;
 
         // Fall back to inferring from the directory structure
-        return this.parseFromPath(file);
-    }
-
-    // ─── Filename parser ─────────────────────────────────────────────────────
-
-    /**
-     * Parse common TV filename patterns:
-     *   Show.Name.S01E05.Episode.Title.mkv   (SxxExx)
-     *   Show.Name.1x05.Episode.Title.mkv     (NxNN)
-     */
-    parseFilename(filename: string): ParsedMetadata | null {
-        // Remove extension for easier matching
-        const withoutExt = filename.replace(/\.[^.]+$/, '');
-
-        // SxxExx pattern — requires a separator before [Ss] so numeric show names don't false-match.
-        // Season: up to 2 digits (realistic max ~99); episode: up to 3 digits (e.g. anime ep 100+).
-        const sxxMatch = withoutExt.match(
-            /^(.*?)[\.\s_-]+\b[Ss](\d{1,2})[Ee](\d{1,3})\b(?:[\.\s_-]+(.*))?$/,
-        );
-        if (sxxMatch) {
-            const rawShowName = this.cleanName(sxxMatch[1]);
-            const { name: showName, year: showYear } = normalizeShowName(rawShowName);
-            return {
-                showName,
-                rawShowName,
-                showYear,
-                season: parseInt(sxxMatch[2], 10),
-                episode: parseInt(sxxMatch[3], 10),
-                title: sxxMatch[4] ? this.cleanName(sxxMatch[4]) : '',
-            };
-        }
-
-        // NxNN pattern — requires a separator before the season digit so numbers inside show names
-        // don't false-match. Season: up to 2 digits; episode: up to 3 digits.
-        const nxnnMatch = withoutExt.match(
-            /^(.*?)[\.\s_-]+\b(\d{1,2})x(\d{1,3})\b(?:[\.\s_-]+(.*))?$/,
-        );
-        if (nxnnMatch) {
-            const rawShowName = this.cleanName(nxnnMatch[1]);
-            const { name: showName, year: showYear } = normalizeShowName(rawShowName);
-            return {
-                showName,
-                rawShowName,
-                showYear,
-                season: parseInt(nxnnMatch[2], 10),
-                episode: parseInt(nxnnMatch[3], 10),
-                title: nxnnMatch[4] ? this.cleanName(nxnnMatch[4]) : '',
-            };
-        }
-
-        return null;
-    }
-
-    // ─── Path-based parser ───────────────────────────────────────────────────
-
-    /**
-     * Infer show/season/episode from the directory hierarchy without relying on
-     * any user-configured view/organisation mode.  The scanner always recurses
-     * all directories; the display layer (viewType) decides how the resulting
-     * library data is presented to the user.
-     *
-     * Heuristics applied in order of directory depth:
-     *   2+ parts – parts[0] = show name, parts[1] = season folder
-     *   1 part   – parts[0] = show name, season defaults to 1
-     *   0 parts  – file sits directly in the root; no folder context, skip
-     */
-    private parseFromPath(file: IScannedFile): ParsedMetadata | null {
-        const parts = file.relativePathParts;
-        const baseTitle = file.filename.replace(/\.[^.]+$/, '').replace(/[\._-]+/g, ' ').trim();
-
-        // Try to extract an episode number from the filename.
-        // Word boundary (\b) prevents matching digits inside unrelated words.
-        // [Ee][Pp]? optionally matches 'p/P', covering 'e5', 'E5', 'ep5', 'EP5', etc.
-        const epMatch = file.filename.match(/\b[Ee][Pp]?(\d{1,3})\b/);
-        const episode = epMatch ? parseInt(epMatch[1], 10) : 0;
-
-        if (parts.length >= 2) {
-            // rootDir/ShowName/SeasonFolder/episode.mkv  (or deeper)
-            const rawShowName = parts[0];
-            const { name: showName, year: showYear } = normalizeShowName(rawShowName);
-            const seasonFolder = parts[1];
-            // Prefer an explicit 'Season N' word; otherwise take the first digit run.
-            const namedSeasonMatch = seasonFolder.match(/[Ss]eason\s*(\d+)/i);
-            const rawNumberMatch = seasonFolder.match(/(\d+)/);
-            const seasonStr = namedSeasonMatch
-                ? namedSeasonMatch[1]
-                : rawNumberMatch?.[1] ?? '1';
-            const season = parseInt(seasonStr, 10);
-            return { showName, rawShowName, showYear, season, episode, title: baseTitle };
-        }
-
-        if (parts.length === 1) {
-            // rootDir/ShowName/episode.mkv
-            const rawShowName = parts[0];
-            const { name: showName, year: showYear } = normalizeShowName(rawShowName);
-            return { showName, rawShowName, showYear, season: 1, episode, title: baseTitle };
-        }
-
-        // File is directly in the root scan directory with no enclosing folder;
-        // there is no structural context from which to derive a show name.
-        return null;
+        return parseFromPath(file.filename, file.relativePathParts);
     }
 
     // ─── Utilities ───────────────────────────────────────────────────────────
-
-    /** Replace dots/underscores with spaces and trim the string. */
-    private cleanName(raw: string): string {
-        return raw.replace(/[\._]+/g, ' ').trim();
-    }
 
     getUserID() {
         return this._userID;

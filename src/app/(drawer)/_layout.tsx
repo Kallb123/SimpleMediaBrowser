@@ -1,54 +1,67 @@
 import { useColorScheme } from "@/hooks/useColorScheme";
 import { Drawer } from 'expo-router/drawer';
 import { Colors } from '@/constants/Colors';
-import { DrawerContentScrollView, DrawerItemList, DrawerItem, DrawerContentComponentProps } from '@react-navigation/drawer';
+import { DrawerContentScrollView, DrawerItem, DrawerContentComponentProps } from '@react-navigation/drawer';
+import { CommonActions, DrawerActions, StackActions } from '@react-navigation/native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEditMode } from '@/contexts/EditModeContext';
+import { useBedtime } from '@/contexts/BedtimeContext';
 import { useDispatch, useSelector } from 'react-redux';
-import { selectPassword, selectMediaSources, selectRescanOnStartup, setPassword } from '@/store/settingsReducer';
+import { selectPassword, selectMediaSources, selectRescanOnStartup, selectDefaultPage, selectShowSidebarSort, selectSortOrder, setSortOrder } from '@/store/settingsReducer';
+import { sortOrderOptions } from '@/constants/sortOrderOptions';
+import { Dropdown } from '@/components/Dropdown';
 import { useState, useEffect } from 'react';
-import { Alert, Modal, StyleSheet, TouchableOpacity, View } from 'react-native';
-import { KeyboardAvoidingView, KeyboardProvider } from 'react-native-keyboard-controller';
-import { ThemedText } from '@/components/ThemedText';
-import { ThemedTextInput } from '@/components/ThemedTextInput';
+import { Alert, StyleSheet, Text, View } from 'react-native';
+import { PasswordPromptModal } from '@/components/PasswordPromptModal';
 import { logger } from '@/scripts/Logger';
-import { computeRecoveryCode, recoveryChallengeText } from '@/scripts/PasswordRecovery';
+import { initialSection, type BedtimeSection } from '@/utils/bedtime';
 
-const MAIN_ROUTES = ['index', 'tv', 'movies', 'audiobooks'];
+/**
+ * The media sections shown in the drawer's main list. The order matters: it is the declared
+ * screen order, and when the focused screen is removed from the navigator (guarded) the drawer
+ * falls back to the first remaining one, so it must match BEDTIME_SECTIONS (firstAllowedSection).
+ */
+const MEDIA_SECTIONS: readonly { name: BedtimeSection; drawerLabel: string; title: string; separatorBefore?: boolean }[] = [
+  { name: '(home)', drawerLabel: '🏠 Library', title: 'Library' },
+  { name: 'tv', drawerLabel: '📺 TV', title: 'TV' },
+  { name: 'movies', drawerLabel: '🎬 Movies', title: 'Movies' },
+  { name: 'audiobooks', drawerLabel: '🎧 Audiobooks', title: 'Audiobooks' },
+  // Personal sits apart from the library sections above it (and is not part of the Library page).
+  { name: 'personal', drawerLabel: '🎞️ Personal', title: 'Personal', separatorBefore: true },
+];
+
+/** What the shared password modal is asking for. */
+type PasswordPrompt =
+  | { kind: 'unlock' }
+  | { kind: 'bedtime'; section: BedtimeSection; title: string };
 
 function CustomDrawerContent(props: DrawerContentComponentProps) {
   const { editMode, setEditMode, drawerUnlocked, setDrawerUnlocked } = useEditMode();
-  const dispatch = useDispatch();
+  const { restrictedSections, bedtimeEnd, liftBedtime, recheckBedtime } = useBedtime();
   const settingsPassword = useSelector(selectPassword);
-  const [showPasswordModal, setShowPasswordModal] = useState(false);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [passwordError, setPasswordError] = useState('');
-  const [recoveryMode, setRecoveryMode] = useState(false);
-  const [recoveryInput, setRecoveryInput] = useState('');
-  const [recoveryError, setRecoveryError] = useState('');
+  const reduxDispatch = useDispatch();
+  const showSidebarSort = useSelector(selectShowSidebarSort);
+  const sortOrder = useSelector(selectSortOrder);
+  // The prompt content outlives its visibility so the text doesn't change during the modal's fade-out.
+  const [prompt, setPrompt] = useState<PasswordPrompt>({ kind: 'unlock' });
+  const [promptVisible, setPromptVisible] = useState(false);
+  // A bedtime-locked section the parent just unlocked; we navigate once it is back in the navigator.
+  const [pendingSection, setPendingSection] = useState<BedtimeSection | null>(null);
   const colorScheme = useColorScheme() ?? 'light';
 
   const currentRouteName = props.state.routes[props.state.index]?.name;
+  const textColor = Colors[colorScheme].text;
+  const separatorColor = colorScheme === 'dark' ? '#444' : '#CCC';
 
-  // Only show Home, TV, Movies in the main list; adjust index to match filtered routes
-  const mainRoutes = props.state.routes.filter(r => MAIN_ROUTES.includes(r.name));
-  const mainIndex = mainRoutes.findIndex(r => r.name === currentRouteName);
-  const mainProps = {
-    ...props,
-    state: {
-      ...props.state,
-      routes: mainRoutes,
-      index: mainIndex >= 0 ? mainIndex : 0,
-    },
-  };
-
-  const resetPasswordModal = () => {
-    setShowPasswordModal(false);
-    setPasswordInput('');
-    setPasswordError('');
-    setRecoveryMode(false);
-    setRecoveryInput('');
-    setRecoveryError('');
-  };
+  // Navigating to a guarded route is silently dropped (and not replayed), so after a bedtime
+  // unlock wait until the section reappears in the navigator.
+  const { routeNames, key: stateKey } = props.state;
+  const { dispatch } = props.navigation;
+  useEffect(() => {
+    if (!pendingSection || !routeNames.includes(pendingSection)) return;
+    dispatch({ ...CommonActions.navigate(pendingSection), target: stateKey });
+    setPendingSection(null);
+  }, [pendingSection, routeNames, stateKey, dispatch]);
 
   const handleUnlockPress = () => {
     if (!settingsPassword) {
@@ -56,19 +69,18 @@ function CustomDrawerContent(props: DrawerContentComponentProps) {
       setDrawerUnlocked(true);
       return;
     }
-    setPasswordInput('');
-    setPasswordError('');
-    setShowPasswordModal(true);
+    setPrompt({ kind: 'unlock' });
+    setPromptVisible(true);
   };
 
   const handleLockPress = () => {
     logger.log('Drawer', 'Drawer locked by user');
     setDrawerUnlocked(false);
     setEditMode(false);
-    resetPasswordModal();
-    if (currentRouteName === 'logs') {
-      props.navigation.navigate('index');
-    }
+    setPromptVisible(false);
+    // Locking re-arms bedtime if it was lifted. Logs, settings and any newly restricted section
+    // then leave the navigator (DrawerLayout's guards), which moves us to the first available section.
+    recheckBedtime();
   };
 
   const handleEditModeToggle = () => {
@@ -90,54 +102,113 @@ function CustomDrawerContent(props: DrawerContentComponentProps) {
     props.navigation.navigate('logs');
   };
 
-  const submitPassword = () => {
-    if (passwordInput === settingsPassword) {
-      logger.log('Drawer', 'Drawer password accepted – unlocked protected actions');
-      setDrawerUnlocked(true);
-      resetPasswordModal();
-    } else {
-      logger.warn('Drawer', 'Drawer password rejected');
-      setPasswordError('Incorrect password.');
+  const unlockBedtimeSection = (section: BedtimeSection) => {
+    liftBedtime();
+    setPendingSection(section);
+  };
+
+  const handleRestrictedPress = (section: BedtimeSection, title: string) => {
+    if (!settingsPassword) {
+      Alert.alert(
+        `${title} is locked`,
+        `Locked for bedtime until ${bedtimeEnd}. No settings password is set, so anyone can unlock it.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Unlock',
+            onPress: () => {
+              logger.log('Bedtime', `${title} unlocked for bedtime (no password set)`);
+              unlockBedtimeSection(section);
+            },
+          },
+        ],
+      );
+      return;
     }
+    setPrompt({ kind: 'bedtime', section, title });
+    setPromptVisible(true);
   };
 
-  const cancelPassword = () => {
-    resetPasswordModal();
-  };
-
-  const startRecovery = () => {
-    setPasswordError('');
-    setRecoveryInput('');
-    setRecoveryError('');
-    setRecoveryMode(true);
-  };
-
-  const cancelRecovery = () => {
-    setRecoveryMode(false);
-    setRecoveryInput('');
-    setRecoveryError('');
-  };
-
-  const submitRecovery = () => {
-    if (recoveryInput.trim() === computeRecoveryCode()) {
-      logger.log('Drawer', 'Settings password recovered via math challenge – password cleared');
-      dispatch(setPassword(null));
+  const handlePromptSuccess = () => {
+    setPromptVisible(false);
+    if (prompt.kind === 'unlock') {
       setDrawerUnlocked(true);
-      resetPasswordModal();
-      Alert.alert('Password cleared', 'The settings password has been removed. Set a new one from Settings if you want to lock it again.');
     } else {
-      logger.warn('Drawer', 'Settings password recovery code rejected');
-      setRecoveryError('Incorrect code.');
+      unlockBedtimeSection(prompt.section);
     }
   };
 
   return (
     <DrawerContentScrollView {...props} contentContainerStyle={styles.drawerContent}>
-      <DrawerItemList {...mainProps} />
+      {MEDIA_SECTIONS.map(({ name, drawerLabel: label, title, separatorBefore }) => {
+        const separator = separatorBefore
+          ? <View key={`${name}-separator`} style={[styles.drawerSeparator, { backgroundColor: separatorColor }]} />
+          : null;
+        // Restricted sections are removed from the navigator, so they have no route here.
+        const restricted = restrictedSections.has(name);
+        if (restricted) {
+          return [
+            separator,
+            <DrawerItem
+              key={name}
+              label={label}
+              onPress={() => handleRestrictedPress(name, title)}
+              icon={({ color, size }) => <Ionicons name="bed" color={color} size={size} />}
+              labelStyle={styles.restrictedLabel}
+              accessibilityLabel={`${title}, locked for bedtime`}
+            />,
+          ];
+        }
+        const route = props.state.routes.find((r) => r.name === name);
+        if (!route) return null;
+        const focused = name === currentRouteName;
+        // Each section is a stack of folder levels. Sections other than the current one are
+        // always at their root (popToTopOnBlur), so only the current one can be deeper; its
+        // entry then shows a back arrow, since tapping it returns to the section root.
+        const nestedState = route.state;
+        const isDeep = (nestedState?.index ?? 0) > 0;
+        const onPress = () => {
+          if (isDeep && nestedState?.key) {
+            props.navigation.dispatch({ ...StackActions.popToTop(), target: nestedState.key });
+          }
+          props.navigation.dispatch({
+            ...(focused ? DrawerActions.closeDrawer() : CommonActions.navigate(route)),
+            target: props.state.key,
+          });
+        };
+        return [
+          separator,
+          <DrawerItem
+            key={route.key}
+            label={label}
+            focused={focused}
+            onPress={onPress}
+            icon={isDeep ? ({ color, size }) => <Ionicons name="arrow-back" color={color} size={size} /> : undefined}
+            accessibilityLabel={isDeep ? `Back to ${title}` : undefined}
+          />,
+        ];
+      })}
+
+      {showSidebarSort && (
+        <View style={styles.sortRow}>
+          <Text style={[styles.sortLabel, { color: textColor }]}>Sort by</Text>
+          <Dropdown
+            options={sortOrderOptions}
+            value={sortOrder}
+            onChange={(next) => {
+              if (next === sortOrder) return;
+              logger.log('Drawer', `Sort order changed ${sortOrder} → ${next}`);
+              reduxDispatch(setSortOrder(next));
+            }}
+            buttonStyle={styles.sortButton}
+            accessibilityLabel="Sort by"
+          />
+        </View>
+      )}
 
       <View style={styles.drawerSpacer} />
 
-      <View style={[styles.drawerSeparator, { backgroundColor: colorScheme === 'dark' ? '#444' : '#CCC' }]} />
+      <View style={[styles.drawerSeparator, { backgroundColor: separatorColor }]} />
 
       {drawerUnlocked ? (
         <>
@@ -169,83 +240,15 @@ function CustomDrawerContent(props: DrawerContentComponentProps) {
         />
       )}
 
-      {/* Password prompt modal */}
-      <Modal
-        visible={showPasswordModal}
-        transparent
-        animationType="fade"
-        onRequestClose={cancelPassword}
-      >
-        {/* RN's Modal renders in its own native window on Android, separate from the
-            app-root KeyboardProvider's window, so keyboard insets there need their own
-            nested KeyboardProvider rather than relying on the root one. */}
-        <KeyboardProvider>
-        <KeyboardAvoidingView style={styles.modalOverlay} behavior="padding" automaticOffset>
-          <View style={[styles.modalBox, { backgroundColor: colorScheme === 'dark' ? '#1E2022' : '#fff' }]}>
-            {recoveryMode ? (
-              <>
-                <ThemedText type="subtitle" style={styles.modalTitle}>Forgotten Password Recovery</ThemedText>
-                <ThemedText style={styles.modalSubtitle}>{recoveryChallengeText()}</ThemedText>
-                <ThemedTextInput
-                  value={recoveryInput}
-                  onChangeText={(v) => {
-                    setRecoveryInput(v);
-                    setRecoveryError('');
-                  }}
-                  placeholder="6-digit code"
-                  keyboardType="number-pad"
-                  style={styles.modalInput}
-                  autoFocus
-                  onSubmitEditing={submitRecovery}
-                />
-                {recoveryError !== '' && (
-                  <ThemedText style={styles.errorText}>{recoveryError}</ThemedText>
-                )}
-                <View style={styles.modalButtons}>
-                  <TouchableOpacity onPress={cancelRecovery} style={[styles.modalButton, { borderColor: colorScheme === 'dark' ? '#555' : '#CCC' }]}>
-                    <ThemedText>Back</ThemedText>
-                  </TouchableOpacity>
-                  <TouchableOpacity onPress={submitRecovery} style={[styles.modalButton, styles.modalButtonPrimary]}>
-                    <ThemedText style={styles.modalButtonPrimaryText}>Submit</ThemedText>
-                  </TouchableOpacity>
-                </View>
-              </>
-            ) : (
-              <>
-                <ThemedText type="subtitle" style={styles.modalTitle}>Enter Settings Password</ThemedText>
-                <ThemedText style={styles.modalSubtitle}>Unlock protected app actions</ThemedText>
-                <ThemedTextInput
-                  value={passwordInput}
-                  onChangeText={(v) => {
-                    setPasswordInput(v);
-                    setPasswordError('');
-                  }}
-                  placeholder="Password"
-                  secureTextEntry
-                  style={styles.modalInput}
-                  autoFocus
-                  onSubmitEditing={submitPassword}
-                />
-                {passwordError !== '' && (
-                  <ThemedText style={styles.errorText}>{passwordError}</ThemedText>
-                )}
-                <View style={styles.modalButtons}>
-                  <TouchableOpacity onPress={cancelPassword} style={[styles.modalButton, { borderColor: colorScheme === 'dark' ? '#555' : '#CCC' }]}>
-                    <ThemedText>Cancel</ThemedText>
-                  </TouchableOpacity>
-                  <TouchableOpacity onPress={submitPassword} style={[styles.modalButton, styles.modalButtonPrimary]}>
-                    <ThemedText style={styles.modalButtonPrimaryText}>Unlock</ThemedText>
-                  </TouchableOpacity>
-                </View>
-                <TouchableOpacity onPress={startRecovery}>
-                  <ThemedText style={styles.forgotPasswordText}>Forgot password?</ThemedText>
-                </TouchableOpacity>
-              </>
-            )}
-          </View>
-        </KeyboardAvoidingView>
-        </KeyboardProvider>
-      </Modal>
+      <PasswordPromptModal
+        visible={promptVisible}
+        title={prompt.kind === 'bedtime' ? 'Bedtime' : 'Enter Settings Password'}
+        subtitle={prompt.kind === 'bedtime'
+          ? `${prompt.title} is locked until ${bedtimeEnd}. Enter the settings password to unlock.`
+          : 'Unlock protected app actions'}
+        onSuccess={handlePromptSuccess}
+        onCancel={() => setPromptVisible(false)}
+      />
     </DrawerContentScrollView>
   );
 }
@@ -255,6 +258,9 @@ export default function DrawerLayout() {
     const theme = (colorScheme ?? 'light') as 'light' | 'dark';
     const mediaSources = useSelector(selectMediaSources);
     const rescanOnStartup = useSelector(selectRescanOnStartup);
+    const defaultPage = useSelector(selectDefaultPage);
+    const { restrictedSections } = useBedtime();
+    const { drawerUnlocked } = useEditMode();
 
     useEffect(() => {
       if (!rescanOnStartup) {
@@ -273,64 +279,59 @@ export default function DrawerLayout() {
       });
     // Empty dependency array is intentional: this effect should fire only once on
     // mount (startup). redux-persist rehydration completes before the drawer layout
-    // renders (guaranteed by the await in _layout.tsx's firstTimeSetupCheck), so
+    // renders (the root layout awaits it before it renders the navigator), so
     // rescanOnStartup and mediaSources are already up-to-date at this point.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
   
+    // Guarded screens are removed from the navigator, so they can't be reached or rendered;
+    // if one is focused when it becomes guarded, the drawer falls back to the first remaining
+    // screen (MEDIA_SECTIONS order). initialRouteName must itself never be guarded or the
+    // drawer throws, hence initialSection.
     return (
         <Drawer
+          initialRouteName={initialSection(defaultPage, restrictedSections)}
           drawerContent={(props) => <CustomDrawerContent {...props} />}
           screenOptions={{
             headerTintColor: Colors[theme].text,
             headerStyle: { backgroundColor: Colors[theme].background },
         }}>
-            <Drawer.Screen
-            name="index"
-            options={{
-                drawerLabel: '🏠 Home',
-                title: "Home",
-            }}
-            />
-            <Drawer.Screen
-            name="tv"
-            options={{
-                drawerLabel: '📺 TV',
-                title: "TV",
-            }}
-            />
-            <Drawer.Screen
-            name="movies"
-            options={{
-                drawerLabel: '🎬 Movies',
-                title: "Movies",
-            }}
-            />
-            <Drawer.Screen
-            name="audiobooks"
-            options={{
-                drawerLabel: '🎧 Audiobooks',
-                title: "Audiobooks",
-            }}
-            />
-            <Drawer.Screen
-            name="logs"
-            options={{
-                drawerLabel: '🪲 Debug Logs',
-                title: "Debug Logs",
-            }}
-            />
-            <Drawer.Screen
-            name="settings"
-            options={{
-                drawerLabel: '⚙️ Settings',
-                title: "Settings",
-                drawerItemStyle: { display: 'none' },
-            }}
-            />
+            {MEDIA_SECTIONS.map(({ name, drawerLabel, title }) => (
+              <Drawer.Protected key={name} guard={!restrictedSections.has(name)}>
+                <Drawer.Screen name={name} options={{ ...mediaSectionOptions, drawerLabel, title }} />
+              </Drawer.Protected>
+            ))}
+            <Drawer.Protected guard={drawerUnlocked}>
+              <Drawer.Screen
+              name="logs"
+              options={{
+                  drawerLabel: '🪲 Debug Logs',
+                  title: "Debug Logs",
+              }}
+              />
+              <Drawer.Screen
+              name="settings"
+              options={{
+                  drawerLabel: '⚙️ Settings',
+                  title: "Settings",
+                  drawerItemStyle: { display: 'none' },
+              }}
+              />
+            </Drawer.Protected>
         </Drawer>
     );
 }
+
+/** Options shared by the media sections, each of which is a nested stack (see MediaSectionStack). */
+const mediaSectionOptions = {
+  // The section's stack draws its own header (with the back arrow on folder levels).
+  headerShown: false,
+  // Leaving a section resets it to its root, so it is always entered at the top level.
+  popToTopOnBlur: true,
+  // Sections stay mounted once visited; without freezing, every visited section
+  // rebuilds its item list on each library update (e.g. every scan progress tick).
+  freezeOnBlur: true,
+};
 
 const styles = StyleSheet.create({
   drawerContent: {
@@ -344,9 +345,25 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
     marginVertical: 8,
   },
+  sortRow: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    gap: 4,
+  },
+  sortLabel: {
+    fontSize: 13,
+    opacity: 0.7,
+  },
+  sortButton: {
+    width: '100%',
+    height: 40,
+  },
   editModeActiveLabel: {
     color: '#E55',
     fontWeight: '700',
+  },
+  restrictedLabel: {
+    opacity: 0.6,
   },
   unlockLabel: {
     color: '#0a7ea4',
@@ -355,59 +372,5 @@ const styles = StyleSheet.create({
   lockLabel: {
     color: '#E55',
     fontWeight: '700',
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  modalBox: {
-    borderRadius: 12,
-    padding: 24,
-    width: '80%',
-    gap: 12,
-  },
-  modalTitle: {
-    textAlign: 'center',
-  },
-  modalSubtitle: {
-    textAlign: 'center',
-    opacity: 0.7,
-  },
-  modalInput: {
-    flex: 0,
-    paddingVertical: 12,
-    minHeight: 44,
-  },
-  errorText: {
-    color: '#E55',
-    fontSize: 13,
-    textAlign: 'center',
-  },
-  forgotPasswordText: {
-    color: '#0a7ea4',
-    fontSize: 13,
-    textAlign: 'center',
-  },
-  modalButtons: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  modalButton: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 10,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  modalButtonPrimary: {
-    backgroundColor: '#0a7ea4',
-    borderColor: '#0a7ea4',
-  },
-  modalButtonPrimaryText: {
-    color: '#fff',
-    fontWeight: '600',
   },
 });
