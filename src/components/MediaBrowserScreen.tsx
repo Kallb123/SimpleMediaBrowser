@@ -1195,7 +1195,9 @@ export function MediaBrowserScreen({ mediaFilter, location }: MediaBrowserScreen
                       : `Scanning… found ${scanProgress.filesFound} file${scanProgress.filesFound !== 1 ? 's' : ''}`
                     : scanProgress.phase === 'thumbnails'
                       ? `Generating thumbnails (${scanProgress.thumbnailsDone} / ${scanProgress.thumbnailsTotal})`
-                      : `Fetching metadata… (${scanProgress.metadataDone} / ${scanProgress.metadataTotal})`}
+                      : scanProgress.phase === 'durations'
+                        ? `Reading file lengths… (${scanProgress.durationsDone ?? 0} / ${scanProgress.durationsTotal ?? 0})`
+                        : `Fetching metadata… (${scanProgress.metadataDone} / ${scanProgress.metadataTotal})`}
                 </ThemedText>
                 <TouchableOpacity onPress={handleCancelScan} style={styles.scanCancelButton}>
                   <ThemedText style={styles.scanCancelText}>Stop</ThemedText>
@@ -1209,6 +1211,21 @@ export function MediaBrowserScreen({ mediaFilter, location }: MediaBrowserScreen
                       {
                         width: `${Math.round(
                           (scanProgress.thumbnailsDone / Math.max(1, scanProgress.thumbnailsTotal)) * 100,
+                        )}%`,
+                        backgroundColor: PROGRESS_COLOR_THUMBNAILS,
+                      },
+                    ]}
+                  />
+                </View>
+              )}
+              {scanProgress.phase === 'durations' && (
+                <View style={styles.scanProgressTrack}>
+                  <View
+                    style={[
+                      styles.scanProgressFill,
+                      {
+                        width: `${Math.round(
+                          ((scanProgress.durationsDone ?? 0) / Math.max(1, scanProgress.durationsTotal ?? 0)) * 100,
                         )}%`,
                         backgroundColor: PROGRESS_COLOR_THUMBNAILS,
                       },
@@ -1440,9 +1457,11 @@ export function MediaBrowserScreen({ mediaFilter, location }: MediaBrowserScreen
           <ThemedText type="subtitle">
             {scanProgress.phase === 'thumbnails'
               ? 'Generating Thumbnails…'
-              : scanProgress.phase === 'enriching'
-                ? 'Fetching Metadata…'
-                : 'Scanning…'}
+              : scanProgress.phase === 'durations'
+                ? 'Reading File Lengths…'
+                : scanProgress.phase === 'enriching'
+                  ? 'Fetching Metadata…'
+                  : 'Scanning…'}
           </ThemedText>
           {scanProgress.phase === 'thumbnails' ? (
             <>
@@ -1456,6 +1475,24 @@ export function MediaBrowserScreen({ mediaFilter, location }: MediaBrowserScreen
                     {
                       width: `${Math.round(
                         (scanProgress.thumbnailsDone / Math.max(1, scanProgress.thumbnailsTotal)) * 100,
+                      )}%`,
+                    },
+                  ]}
+                />
+              </View>
+            </>
+          ) : scanProgress.phase === 'durations' ? (
+            <>
+              <ThemedText>
+                {`File ${scanProgress.durationsDone ?? 0} of ${scanProgress.durationsTotal ?? 0}`}
+              </ThemedText>
+              <View style={styles.progressBarTrack}>
+                <View
+                  style={[
+                    styles.progressBarFill,
+                    {
+                      width: `${Math.round(
+                        ((scanProgress.durationsDone ?? 0) / Math.max(1, scanProgress.durationsTotal ?? 0)) * 100,
                       )}%`,
                     },
                   ]}

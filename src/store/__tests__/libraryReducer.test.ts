@@ -18,6 +18,8 @@ import libraryReducer, {
   mergeListenProgress,
   mergeWatchProgress,
   mergeWatched,
+  setFileDurations,
+  selectFileDurations,
   setListenProgress,
   setWatchProgress,
   setMediaLibrary,
@@ -400,5 +402,33 @@ describe('personal library', () => {
       expect(state.personal).toEqual([]);
       expect(state.personalFolderPosters).toEqual({});
     });
+  });
+});
+
+describe('fileDurations', () => {
+  const init = () => libraryReducer(undefined, { type: '@@INIT' });
+  const rootState = (state: ReturnType<typeof init>) => ({ libraryReducer: state }) as unknown as RootState;
+
+  it('starts empty, merges entries and ignores invalid values', () => {
+    let state = init();
+    expect(selectFileDurations(rootState(state))).toEqual({});
+    state = libraryReducer(state, setFileDurations({ 'a/1.mkv': 600, 'a/2.mkv': 0, 'a/3.mkv': -5, 'a/4.mkv': NaN, 'a/5.mkv': Infinity }));
+    expect(selectFileDurations(rootState(state))).toEqual({ 'a/1.mkv': 600 });
+    state = libraryReducer(state, setFileDurations({ 'a/6.mkv': 30, 'a/1.mkv': 601 }));
+    expect(state.fileDurations).toEqual({ 'a/1.mkv': 601, 'a/6.mkv': 30 });
+  });
+
+  it('keeps the same object when nothing changes', () => {
+    const state = libraryReducer(init(), setFileDurations({ 'a/1.mkv': 600 }));
+    expect(libraryReducer(state, setFileDurations({ 'a/1.mkv': 600 })).fileDurations).toBe(state.fileDurations);
+  });
+
+  it('survives marking watched and replaces/defaults on hydrate', () => {
+    let state = libraryReducer(init(), setFileDurations({ 'a/1.mkv': 600 }));
+    state = libraryReducer(state, markWatched({ keys: ['a/1.mkv'], watchedAt: 1 }));
+    expect(state.fileDurations).toEqual({ 'a/1.mkv': 600 });
+    const legacy = { mediaLibrary: {}, movies: [], audiobooks: [], mediaOverrides: {}, thumbnails: {} } as unknown as Parameters<typeof hydrateLibrary>[0];
+    expect(libraryReducer(state, hydrateLibrary(legacy)).fileDurations).toEqual({});
+    expect(libraryReducer(state, hydrateLibrary({ ...legacy, fileDurations: { 'b': 5 } })).fileDurations).toEqual({ b: 5 });
   });
 });

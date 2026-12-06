@@ -296,7 +296,8 @@ Redux Toolkit with three slices, combined in `store/store.ts`:
   (Personal videos) with `personalFolderPosters`,
   `mediaOverrides` (user edits, keyed by namespaced string — see §7), `watched`
   (files marked watched/listened — see §6), `listenProgress` (audiobook resume
-  points — see §6), `watchProgress` (video resume points — see §6) and the legacy `thumbnails` map. Everything in this slice is persisted (see below).
+  points — see §6), `watchProgress` (video resume points — see §6), `fileDurations` (file
+  lengths — see §6) and the legacy `thumbnails` map. Everything in this slice is persisted (see below).
   Besides the usual reducers it handles `applyLibraryActions(actions[])`, which
   applies several library actions as one dispatch (one subscriber
   notification) — used by `MetadataService` to batch enrichment updates.
@@ -323,8 +324,8 @@ roughly 2,000 episodes):
   `meta` (the `version` row marks the store as initialised), `shows` (one
   JSON row per show, keyed by show name) and `kv` (one JSON row each for
   `movies`, `audiobooks`, `mediaOverrides`, `thumbnails`, `watched`, `listenProgress`, `watchProgress`,
-  `personal`, `personalFolderPosters`).
-  `watched`, `listenProgress`, `watchProgress`, `personal` and `personalFolderPosters` were added without a `LIBRARY_STORE_VERSION` bump: a
+  `personal`, `personalFolderPosters`, `fileDurations`).
+  `watched`, `listenProgress`, `watchProgress`, `personal`, `personalFolderPosters` and `fileDurations` were added without a `LIBRARY_STORE_VERSION` bump: a
   store from before them simply lacks the row, which loads as empty and is created on the next save, and older apps ignore
   rows they don't know. Redux still holds
   the whole library in memory (same slice, reducers and selectors);
@@ -546,6 +547,14 @@ Defined across `store/libraryReducer.ts`, `store/settingsReducer.ts`, and
   the duration is known). A show or season folder resolves its `watchKeys` and shows
   `latestWatchProgressFraction`: the episode in progress with the latest `updatedAt`.
 
+- **File lengths** — `libraryReducer.fileDurations`: `{ [parsedPath]: seconds }`, one entry per
+  video file or audiobook part. Filled by the scan's duration step (§7), and by
+  `VideoProgressTracker` / `AudiobookPlayer` once a player knows the length (`setFileDurations`,
+  which ignores invalid values). Unlike `watchProgress` it is never cleared, sits beside
+  `watched` so rescans keep it, and is not in the JSON backup (it is re-derived). `DurationPill`
+  (inside `PosterBox`, file cells only — a folder's bottom-right corner holds its count badge)
+  selects just its own entry and shows `formatMinutes` (e.g. "42 min").
+
 Provider/data-source resolution follows a strict override chain, applied
 consistently in `MetadataService` and the UI: **per-item override →
 per-source-folder `metadataSource` → global `settings.dataSource`.**
@@ -631,7 +640,14 @@ injected `librarySink` (§5). High-level flow:
    thumbnails are persisted to `smb_thumbnails/` and indexed in
    `smb_thumbnails/index.json` so they survive app restarts; failures fall
    back to an in-session-only in-memory `VideoThumbnail`.
-8. Scanning is cooperatively cancellable via `cancelScan()`, checked at
+8. **Duration probe** — always (not gated by the thumbnail setting), reads the
+   length of every TV/movie/Personal file and audiobook part with no
+   `fileDurations` entry: `probeDuration` opens a muted, never-played
+   `createVideoPlayer` and takes the `sourceLoad` event's `duration` (null on
+   an error status or after 10 s, so the file is retried next scan). Shares the
+   thumbnail semaphore, reports a `durations` scan phase, and dispatches
+   `setFileDurations` in batches of 20.
+9. Scanning is cooperatively cancellable via `cancelScan()`, checked at
    numerous points (`_cancelRequested`); partial Redux state from a
    cancelled scan is left in place rather than rolled back.
 

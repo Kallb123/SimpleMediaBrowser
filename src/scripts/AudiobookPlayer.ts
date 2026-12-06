@@ -5,7 +5,7 @@ import { librarySink } from '@/scripts/librarySink';
 import { logger } from '@/scripts/Logger';
 import { audioPartFiles } from '@/scripts/libraryUtils';
 import { resolveStartPoint, rewindOnResume } from '@/scripts/audiobookProgress';
-import { clearListenProgress, markWatched, setAudiobookLastOpened, setListenProgress } from '@/store/libraryReducer';
+import { clearListenProgress, markWatched, setAudiobookLastOpened, setFileDurations, setListenProgress } from '@/store/libraryReducer';
 import type { IMediaAudiobook } from '@/store/libraryReducer';
 import { setAudiobookPlaybackRate } from '@/store/settingsReducer';
 
@@ -311,6 +311,8 @@ export class AudiobookPlayer {
             this.pending = null;
             const duration = player.duration;
             this.partDuration = duration > 0 ? duration : 0;
+            const loadedPart = this.snapshot ? audioPartFiles(this.snapshot.audiobook.files)[this.snapshot.partIndex] : undefined;
+            if (loadedPart && this.partDuration > 0) librarySink.dispatch(setFileDurations({ [loadedPart.parsedPath]: this.partDuration }));
             const position = this.partDuration > 0 && pending.position >= this.partDuration ? 0 : pending.position;
             if (position > 0) {
                 player.seekTo(position).catch((e: unknown) => logger.warn(TAG, 'Seek to saved position failed', e));

@@ -54,7 +54,7 @@ const currentWatch = () => mockStore.getState().libraryReducer.watchProgress;
 
 describe('importJson listenProgress', () => {
   beforeEach(() => {
-    mockStore.dispatch(hydrateLibrary({ mediaLibrary: {}, movies: [], audiobooks: [], personal: [], personalFolderPosters: {}, mediaOverrides: {}, thumbnails: {}, watched: {}, listenProgress: {}, watchProgress: {} }));
+    mockStore.dispatch(hydrateLibrary({ mediaLibrary: {}, movies: [], audiobooks: [], personal: [], personalFolderPosters: {}, mediaOverrides: {}, thumbnails: {}, watched: {}, listenProgress: {}, watchProgress: {}, fileDurations: {} }));
     mockStore.dispatch(setListenProgress({ folderKey: 'existing', progress: progress(500, 99) }));
     mockStore.dispatch(setWatchProgress({ key: 'm/existing.mkv', progress: watchProgress(500, 99) }));
   });

@@ -4,6 +4,7 @@ import { Image } from 'expo-image';
 import type { ImageLoadEventData } from 'expo-image';
 import type { VideoThumbnail } from 'expo-video';
 import { ThemedText } from '@/components/ThemedText';
+import { DurationPill } from '@/components/ui/DurationPill';
 import { ListenProgressBar } from '@/components/ui/ListenProgressBar';
 import { WatchProgressBar } from '@/components/ui/WatchProgressBar';
 import { WatchedBadge } from '@/components/ui/WatchedBadge';
@@ -185,6 +186,8 @@ export function PosterBox({
         {audiobook
           ? <ListenProgressBar audiobook={audiobook} partPath={audiobookPartPath} />
           : <WatchProgressBar watchKey={watchKey} watchKeys={watchKeys} />}
+        {/* File length; files only, since a folder's bottom-right corner holds its count badge. */}
+        {item.kind === 'file' && <DurationPill fileKey={audiobookPartPath ?? watchKey} />}
         {/* Entry count badge for show/season folders */}
         {item.kind === 'folder' && item.count !== undefined && (
           <View
