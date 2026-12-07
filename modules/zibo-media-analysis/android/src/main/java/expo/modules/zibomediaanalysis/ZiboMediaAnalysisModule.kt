@@ -2,6 +2,7 @@ package expo.modules.zibomediaanalysis
 
 import android.content.Context
 import android.util.Log
+import android.view.WindowManager
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
@@ -119,6 +120,20 @@ class ZiboMediaAnalysisModule : Module() {
 
     Function("cancel") {
       cancelToken.cancel()
+    }
+
+    // Lab runs take minutes; letting the screen lock mid-run can take the decoder away from us
+    // (the system reclaims codecs from background apps), so the lab keeps the screen on while it
+    // runs. A real background analysis would need a foreground service instead.
+    Function("setKeepScreenOn") { on: Boolean ->
+      val activity = appContext.currentActivity ?: return@Function
+      activity.runOnUiThread {
+        if (on) {
+          activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+          activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+      }
     }
   }
 

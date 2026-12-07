@@ -80,8 +80,12 @@ Needs `ffmpeg` and `ffprobe` on the PATH. Copy `reference.json` to the device.
    **ebur128 full** for the bake-off run, and the two **FFmpeg** stages on the FFmpeg build.
    **Measure true peak** is off by default: it is most of libebur128's CPU time and the plan
    needs it only for boost. Do one run with it on to see what it costs on the device; the
-   `*_meter_ms` CSV columns show time spent in the meter, the rest of `*_wall_ms` being decode
-   and I/O.
+   `*_meter_ms` CSV columns show time spent in the meter and `*_extract_ms` time spent reading
+   samples from the file; the rest of `*_wall_ms` is the codec. For the FFmpeg meter, `*_rtf` is
+   the single decode-and-measure pass, while `*_wall_ms` also includes the 12 one-window runs
+   that compute the spread.
+   The lab keeps the screen on during a run: locking the device can lose the decoder (the system
+   reclaims codecs from background apps), so do not lock it mid-run.
 4. **Run.** Full-mode stages on the long files take a while on a TV box: that time is itself a
    result.
    The player cross-check loads each video muted and plays it for up to 6 s. A file that loads

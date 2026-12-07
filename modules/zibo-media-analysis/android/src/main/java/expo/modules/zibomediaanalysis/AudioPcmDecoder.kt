@@ -80,6 +80,13 @@ internal class AudioPcmDecoder private constructor(
     if (firstOutputPtsUs < 0 || lastOutputNs <= firstOutputNs || lastOutputPtsUs <= firstOutputPtsUs) return null
     return ((lastOutputPtsUs - firstOutputPtsUs) / 1e6) / ((lastOutputNs - firstOutputNs) / 1e9)
   }
+  /**
+   * Wall time spent in the extractor (reading and advancing samples) over this decoder's life,
+   * so a slow run can be split into file reading, decoding and metering.
+   */
+  var extractNs: Long = 0
+    private set
+
   private var floatBuf = FloatArray(0)
   private var shortBuf = ShortArray(0)
 
@@ -107,6 +114,9 @@ internal class AudioPcmDecoder private constructor(
     var inputDone = false
     var limitFrames = frameLimit(maxSeconds)
 
+    // Pipelined: every pass fills all the input buffers the codec will take, then drains all the
+    // output that is ready, and only blocks (briefly, on output) when neither moved. Queueing one
+    // input per output instead caps throughput at one codec round trip per ~21 ms AAC frame.
     while (true) {
       cancel.throwIfCancelled()
       val now = System.nanoTime()
@@ -117,52 +127,55 @@ internal class AudioPcmDecoder private constructor(
         throw DecodeStalledException("Audio decoder $decoderName made no progress for ${STALL_MS / 1000} s")
       }
 
-      if (!inputDone) {
+      var fed = false
+      while (!inputDone) {
         val inIdx = codec.dequeueInputBuffer(0)
-        if (inIdx >= 0) {
-          val buf = codec.getInputBuffer(inIdx)
-          val size = if (buf != null) extractor.readSampleData(buf, 0) else -1
-          if (size < 0) {
-            codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-            inputDone = true
-          } else {
-            codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
-            samplesRead++
-            extractor.advance()
-          }
-          lastProgress = now
+        if (inIdx < 0) break
+        val buf = codec.getInputBuffer(inIdx)
+        val t = System.nanoTime()
+        val size = if (buf != null) extractor.readSampleData(buf, 0) else -1
+        if (size < 0) {
+          extractNs += System.nanoTime() - t
+          codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+          inputDone = true
+        } else {
+          val pts = extractor.sampleTime
+          extractor.advance()
+          extractNs += System.nanoTime() - t
+          codec.queueInputBuffer(inIdx, 0, size, pts, 0)
+          samplesRead++
         }
+        fed = true
       }
+      if (fed) lastProgress = now
 
-      val outIdx = codec.dequeueOutputBuffer(info, 10_000)
-      when {
-        outIdx >= 0 -> {
-          lastProgress = now
+      var timeoutUs = if (fed) 0L else 10_000L
+      while (true) {
+        val outIdx = codec.dequeueOutputBuffer(info, timeoutUs)
+        timeoutUs = 0L
+        if (outIdx >= 0) {
+          lastProgress = System.nanoTime()
           if (info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-            val t = System.nanoTime()
             if (firstOutputPtsUs < 0) {
               firstOutputPtsUs = info.presentationTimeUs
-              firstOutputNs = t
+              firstOutputNs = lastProgress
             }
             lastOutputPtsUs = info.presentationTimeUs
-            lastOutputNs = t
-          }
-          var endOfStream = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-          if (info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+            lastOutputNs = lastProgress
             deliver(outIdx, info, startUs, limitFrames, sink)
           }
+          val endOfStream = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
           codec.releaseOutputBuffer(outIdx, false)
-          if (deliveredFrames >= limitFrames) endOfStream = true
-          if (endOfStream) break
-        }
-        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+          if (endOfStream || deliveredFrames >= limitFrames) return deliveredFrames
+        } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
           readOutputFormat(sink)
           limitFrames = frameLimit(maxSeconds)
+        } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+          break
         }
-        // INFO_TRY_AGAIN_LATER (and the deprecated buffers-changed): just loop.
+        // Anything else (the deprecated buffers-changed): just ask again.
       }
     }
-    return deliveredFrames
   }
 
   private fun frameLimit(maxSeconds: Double): Long =

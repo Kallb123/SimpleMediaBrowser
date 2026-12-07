@@ -128,6 +128,11 @@ function isCancelled(e: unknown): boolean {
 
 const yieldUi = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
+/** Screen locks mid-run can lose the decoder, so a run keeps the screen on. Older builds lack it. */
+function keepScreenOn(mod: NonNullable<typeof ZiboMediaAnalysis>, on: boolean) {
+    try { mod.setKeepScreenOn?.(on); } catch (e) { logger.warn(TAG, `setKeepScreenOn failed: ${errMsg(e)}`); }
+}
+
 function fmtDuration(s: number | undefined): string {
     if (s === undefined || !Number.isFinite(s)) return '?';
     const total = Math.round(s);
@@ -354,6 +359,7 @@ export default function AnalysisLabScreen() {
             try { vtAudioRef.current?.remove(); } catch { /* already released */ }
             vtAudioRef.current = null;
             try { ZiboMediaAnalysis?.cancel(); } catch { /* nothing running */ }
+            if (ZiboMediaAnalysis) keepScreenOn(ZiboMediaAnalysis, false);
         };
     }, []);
 
@@ -402,6 +408,7 @@ export default function AnalysisLabScreen() {
         stopVolumeTestRef.current?.();
         cancelRef.current = false;
         setRunning(true);
+        keepScreenOn(mod, true);
         const previousManual = new Map(results.map(r => [r.uri, r.manual]));
         const current: LabFileResult[] = allFiles.map(({ folder, file }) => ({
             folderLabel: folder.label, filename: file.name, uri: file.uri, sizeBytes: file.sizeBytes,
@@ -467,6 +474,7 @@ export default function AnalysisLabScreen() {
         }
 
         const cancelled = cancelRef.current;
+        keepScreenOn(mod, false);
         setRunning(false);
         setProgress(cancelled ? 'Cancelled.' : `Done: ${current.length} files.`);
         logger.log(TAG, cancelled ? 'Run cancelled' : 'Run finished');

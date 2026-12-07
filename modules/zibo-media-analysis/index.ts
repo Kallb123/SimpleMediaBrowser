@@ -216,6 +216,8 @@ export interface LoudnessResult {
   wallMs: number;
   /** Meter B only: milliseconds spent inside libebur128; wallMs minus this is decode and I/O. */
   meterMs?: number;
+  /** Meter B only: milliseconds spent in the extractor reading samples; the rest of wallMs minus meterMs is the codec. */
+  extractMs?: number;
   /** analysedSeconds / (wallMs / 1000). */
   realtimeFactor: number;
 }
@@ -231,6 +233,8 @@ interface ZiboMediaAnalysisNative {
   measureLoudnessFfmpeg(contentUri: string, options: Omit<LoudnessOptions, 'audioTrack'> & { audioTrack?: number }): Promise<LoudnessResult>;
   /** Cooperative cancel: the running call rejects with code 'ERR_CANCELLED' at its next checkpoint. */
   cancel(): void;
+  /** Keeps the screen on (window FLAG_KEEP_SCREEN_ON) while true; the lab sets it for a run. */
+  setKeepScreenOn(on: boolean): void;
 }
 
 /** The native module, or null where it isn't built in. */

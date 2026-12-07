@@ -1,5 +1,6 @@
 package expo.modules.zibomediaanalysis
 
+import android.media.MediaCodec
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -50,17 +51,34 @@ internal fun Any?.asDoubleOrNull(): Double? = (this as? Number)?.toDouble()
 
 internal fun Any?.asIntOrNull(): Int? = (this as? Number)?.toInt()
 
-/** Message of the innermost cause that has one, for readable error strings. */
+/**
+ * Message of the innermost cause that has one, for readable error strings. Blank messages count
+ * as none (the class name stands in), and a `MediaCodec.CodecException` adds its error code and
+ * reclaim/transient flags: a codec taken back by the system (e.g. when the screen locks) reports
+ * itself only that way.
+ */
 internal fun Throwable.rootMessage(): String {
   var t: Throwable = this
   val seen = HashSet<Throwable>()
   while (t.cause != null && seen.add(t)) t = t.cause!!
-  val outer = this.message
-  val inner = t.message
+  val outer = this.describe()
+  val inner = t.describe()
   val innerName = t.javaClass.simpleName
   return when {
     t === this -> outer ?: innerName
     outer != null && inner != null && outer != inner -> "$outer ($innerName: $inner)"
-    else -> inner ?: outer ?: innerName
+    else -> inner ?: outer ?: "${javaClass.simpleName} ($innerName)"
   }
+}
+
+private fun Throwable.describe(): String? {
+  val msg = message?.takeIf { it.isNotBlank() }
+  val codec = this as? MediaCodec.CodecException ?: return msg
+  val detail = buildString {
+    append("CodecException code ${codec.errorCode}")
+    if (codec.errorCode == MediaCodec.CodecException.ERROR_RECLAIMED) append(" (reclaimed by the system)")
+    if (codec.isTransient) append(" transient")
+    if (codec.isRecoverable) append(" recoverable")
+  }
+  return if (msg != null) "$msg [$detail]" else detail
 }

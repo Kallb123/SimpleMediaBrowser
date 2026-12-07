@@ -24,6 +24,7 @@ internal object LoudnessResults {
     decoderName: String?,
     wallMs: Long,
     meterMs: Long? = null,
+    extractMs: Long? = null,
   ): Map<String, Any?> {
     val m = LinkedHashMap<String, Any?>()
     m["ok"] = ok
@@ -40,6 +41,7 @@ internal object LoudnessResults {
     if (decoderName != null) m["decoderName"] = decoderName
     m["wallMs"] = wallMs
     if (meterMs != null) m["meterMs"] = meterMs
+    if (extractMs != null) m["extractMs"] = extractMs
     m["realtimeFactor"] = if (wallMs > 0) analysedSeconds / (wallMs / 1000.0) else 0.0
     return m
   }
@@ -157,6 +159,7 @@ internal class LoudnessMeter(private val context: Context, private val cancel: C
         decoderName = decoder.decoderName,
         wallMs = elapsedMs(start),
         meterMs = meterNs / 1_000_000L,
+        extractMs = decoder.extractNs / 1_000_000L,
       )
     } catch (e: AnalysisCancelledException) {
       throw e

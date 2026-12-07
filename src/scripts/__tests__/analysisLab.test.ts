@@ -611,7 +611,7 @@ describe('reportToCsv', () => {
                 video: { ok: true, decodedSeconds: 1, wallMs: 500, realtimeFactor: 2, frames: 24 },
                 wallMs: 600,
             },
-            loudness: { ebur128Full: lufs(-23.456, { mode: 'full', realtimeFactor: 31.27 }), ffmpegSampled: { ...lufs(null, { meter: 'ffmpeg' }), ok: false, errorMessage: 'bad, really' } },
+            loudness: { ebur128Full: lufs(-23.456, { mode: 'full', realtimeFactor: 31.27, wallMs: 9000, meterMs: 1234, extractMs: 4321 }), ffmpegSampled: { ...lufs(null, { meter: 'ffmpeg' }), ok: false, errorMessage: 'bad, really' } },
             manual: 'played-fine',
         });
         const ref = parseReference({ schemaVersion: 1, files: { [f.filename]: { integratedLufs: -23.5, sampledIntegratedLufs: -23.0 } } });
@@ -626,6 +626,10 @@ describe('reportToCsv', () => {
         expect(lines[1]).toContain('x-ssa');
         expect(lines[1]).toContain('-23.46');
         expect(lines[1]).toContain('31.3');
+        const header = lines[0].split(',');
+        const cell = (name: string) => lines[1].replace('"Movie, ""The"" Cut.mkv"', 'x').split(',')[header.indexOf(name)];
+        expect(cell('ebur128Full_meter_ms')).toBe('1234');
+        expect(cell('ebur128Full_extract_ms')).toBe('4321');
         expect(lines[1]).toContain('"error: bad, really"');
         expect(lines[1]).toContain('subtitles-basic-styling');
         expect(lines[1]).toContain(',-23.50,-23.00,');

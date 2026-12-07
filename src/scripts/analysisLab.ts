@@ -810,7 +810,7 @@ export function reportToCsv(report: LabReport, reference?: DesktopReference | nu
         'predicted_issues', 'player_mismatches', 'manual',
         'decode_audio_ok', 'decode_audio_rtf', 'decode_audio_error', 'decode_video_ok', 'decode_video_rtf', 'decode_video_error',
     ];
-    for (const slot of METER_SLOTS) header.push(`${slot}_lufs`, `${slot}_rtf`, `${slot}_wall_ms`, `${slot}_meter_ms`);
+    for (const slot of METER_SLOTS) header.push(`${slot}_lufs`, `${slot}_rtf`, `${slot}_wall_ms`, `${slot}_meter_ms`, `${slot}_extract_ms`);
     header.push('ref_full_lufs', 'ref_sampled_lufs');
     for (const slot of METER_SLOTS) header.push(`${slot}_vs_ref_delta`);
     header.push('ebur128_vs_ffmpeg_sampled_delta', 'ebur128_vs_ffmpeg_full_delta');
@@ -846,6 +846,7 @@ export function reportToCsv(report: LabReport, reference?: DesktopReference | nu
                 r?.ok ? fmt(r.realtimeFactor, 1) : '',
                 r ? Math.round(r.wallMs) : '',
                 r?.meterMs !== undefined ? Math.round(r.meterMs) : '',
+                r?.extractMs !== undefined ? Math.round(r.extractMs) : '',
             );
         }
         row.push(fmt(ref?.integratedLufs, 2), fmt(ref?.sampledIntegratedLufs, 2));
