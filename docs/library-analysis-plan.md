@@ -159,7 +159,38 @@ only through `librarySink`, like `FileScanner` and `MetadataService`:
 - a per-session budget by default, with an opt-in "analyse everything now";
 - all progress and failures through `logger`, so they show in Debug Logs;
 - progress in `scanReducer`'s `ScanProgress` as an `'analysing'` phase with done/total,
-  reusing the existing progress UI.
+  reusing the existing progress UI;
+- a **time estimate** for the user (below);
+- the **screen kept awake** during a foreground run (below).
+
+**Time estimate.** The user sees how long analysis will take, before starting and while it
+runs:
+
+- The setup sheet (§3.5) shows an estimate per part and in total, e.g. "Normalise audio
+  levels: about 1 h 20 min for 480 files". Before anything has been measured on this device
+  it comes from the file count and duration per kind (and the per-stage costs from §6.3);
+  after the first few items it uses this device's own measured speed.
+- While running, the progress UI shows the time remaining next to done/total.
+- The service keeps a running average of wall time per item for each stage (probe, check,
+  decode test, sampled loudness, full loudness), stored per `deviceProfile` so the next
+  session's first estimate is already local. Remaining time = items left in each stage ×
+  that stage's average; loudness stages scale it by content duration, since a 10 h
+  audiobook in full mode costs far more than an episode. Estimates are rounded ("about
+  20 min"); an hour-plus estimate is worth showing next to the "only while charging" option
+  (§12).
+
+**Screen awake.** M0 found that locking the screen in the middle of a measurement lost the
+`MediaCodec` decoder (the system reclaims codecs from background apps) and failed that
+item. So:
+
+- While a foreground run is in progress ("Analyse library now", or analysis with its
+  progress on screen), keep the screen on (`FLAG_KEEP_SCREEN_ON`, as the M0 lab does with
+  `setKeepScreenOn`, or `expo-keep-awake`), and release it when the run ends, pauses or the
+  screen is left.
+- Treat a reclaimed decoder (`CodecException.ERROR_RECLAIMED`) as "retry this item later",
+  never as a file failure or a compatibility issue.
+- Analysis that keeps going with the screen off needs an Android foreground service with a
+  notification. That is a follow-up (M8), not part of M3.
 
 ### 3.5 Settings and setup
 
@@ -171,7 +202,8 @@ A **Library analysis** category in Settings with two switches:
 There is no separate master switch: analysis runs while at least one part is on.
 
 - **Setup sheet.** Opened from the category page ("Set up library analysis"). It shows
-  both parts as checkboxes with a one-line cost each. **Start** stays disabled until at
+  both parts as checkboxes with a one-line cost each, including the time estimate for this
+  library on this device (§3.4). **Start** stays disabled until at
   least one is ticked.
 - **Turning the last part off** asks "Stop library analysis?" and pauses the queue.
   Stored results are kept, and they come back if a part is turned on again.
@@ -576,9 +608,14 @@ export/import of the portable parts.
 `LibraryAnalysisService` (§3.4) with probe → check → decode-test stages,
 post-scan trigger, `'analysing'` progress, device-change recheck. Settings category,
 the two switches, setup sheet with **Start** disabled until a part is ticked (§3.5).
+Time estimate in the setup sheet and the progress UI, from per-stage averages stored per
+device; screen kept awake during a foreground run; reclaimed decoders retried later
+(§3.4).
 
 **Exit:** turn on compatibility, rescan, and the queue works through the library in the
-background without stalling the UI.
+background without stalling the UI. The setup sheet shows an estimate before **Start**, the
+progress UI shows time remaining, and the screen does not lock during "Analyse library
+now". Jest covers the estimate arithmetic (pure TS).
 
 ### M4 — Compatibility issues and UI *(the issue 270 deliverable)*
 
@@ -624,6 +661,9 @@ audiobooks; the level holds through an interruption.
 - **Sidecar subtitles in the in-app player**, which would remove the
   `sidecar-subtitles-ignored` warning class rather than just reporting it.
 - **Per-item "always use external player"** override, set from an error's details.
+- **Analysis with the screen off**: an Android foreground service (with its notification
+  and a partial wake lock) so a long first pass can run overnight while charging, instead
+  of keeping the screen on (§3.4).
 
 ---
 
@@ -655,6 +695,10 @@ different feature.
 5. Session budget with a persistent queue.
 6. If decode is slower than ~4× realtime on a device, the decode stage defaults to "only
    while charging".
+7. The user always sees a time estimate before starting and time remaining while running
+   (§3.4), so a long first pass is a choice, not a surprise.
+8. Screen kept awake during a foreground run; a reclaimed decoder is retried later, not
+   recorded as a failure (§3.4).
 
 ---
 
