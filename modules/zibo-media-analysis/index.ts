@@ -158,7 +158,11 @@ export interface DecodeStreamResult {
   /** Content seconds decoded. */
   decodedSeconds: number;
   wallMs: number;
-  /** decodedSeconds / (wallMs / 1000). */
+  /**
+   * Steady-state decode speed: content seconds per wall second between the first and last output
+   * buffer (pre-roll from the previous key frame included), so file opening and codec start-up
+   * don't count. Falls back to decodedSeconds / (wallMs / 1000) with fewer than two outputs.
+   */
   realtimeFactor: number;
 }
 

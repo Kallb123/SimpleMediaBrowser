@@ -49,6 +49,7 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
     errorMessage: String?,
     decodedSeconds: Double,
     startNs: Long,
+    steadyRealtimeFactor: Double? = null,
   ): LinkedHashMap<String, Any?> {
     val wallMs = elapsedMs(startNs)
     val m = LinkedHashMap<String, Any?>()
@@ -57,7 +58,10 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
     if (errorMessage != null) m["errorMessage"] = errorMessage
     m["decodedSeconds"] = decodedSeconds
     m["wallMs"] = wallMs
-    m["realtimeFactor"] = if (wallMs > 0) decodedSeconds / (wallMs / 1000.0) else 0.0
+    // Steady-state speed when known: a 1-2 s test is dominated by opening the file, starting the
+    // codec and decoding pre-roll from the previous key frame, which decodedSeconds / wallMs
+    // would count against the decoder. Falls back to that ratio when there were too few outputs.
+    m["realtimeFactor"] = steadyRealtimeFactor ?: if (wallMs > 0) decodedSeconds / (wallMs / 1000.0) else 0.0
     return m
   }
 
@@ -102,6 +106,7 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
         },
         decodedSeconds,
         start,
+        decoder.steadyRealtimeFactor(),
       )
       m["allZero"] = sink.allZero
       m["peak"] = min(1.0, sink.peak.toDouble())
@@ -134,6 +139,14 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
     var firstPtsUs = -1L
     var lastPtsUs = -1L
     var declaredFps = 0.0
+    // Every output buffer, pre-roll included, for the steady-state speed (see streamResult).
+    var firstOutNs = 0L
+    var lastOutNs = 0L
+    var firstOutPtsUs = -1L
+    var lastOutPtsUs = -1L
+    fun steadyRtf(): Double? =
+      if (firstOutPtsUs < 0 || lastOutNs <= firstOutNs || lastOutPtsUs <= firstOutPtsUs) null
+      else ((lastOutPtsUs - firstOutPtsUs) / 1e6) / ((lastOutNs - firstOutNs) / 1e9)
 
     fun decodedSeconds(): Double {
       if (rendered == 0) return 0.0
@@ -229,8 +242,20 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
         val outIdx = c.dequeueOutputBuffer(info, 10_000)
         if (outIdx >= 0) {
           lastProgress = now
+          // With a Surface as output some decoders report size 0 for real frames, so a buffer
+          // counts as a frame unless it is an empty end-of-stream marker.
+          val isFrame = info.size > 0 || (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0
+          if (isFrame) {
+            val t = System.nanoTime()
+            if (firstOutPtsUs < 0) {
+              firstOutPtsUs = info.presentationTimeUs
+              firstOutNs = t
+            }
+            lastOutPtsUs = info.presentationTimeUs
+            lastOutNs = t
+          }
           // Frames before the start were decoded only to reach it from the previous key frame.
-          val render = info.size > 0 && info.presentationTimeUs >= startUs
+          val render = isFrame && info.presentationTimeUs >= startUs
           c.releaseOutputBuffer(outIdx, render)
           if (render) {
             if (rendered == 0) firstPtsUs = info.presentationTimeUs
@@ -254,12 +279,12 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
         images.get() == 0 -> "Decoder output $rendered frames but the ImageReader received none"
         else -> null
       }
-      return withVideoFields(streamResult(ok, decoderName, message, seconds, start))
+      return withVideoFields(streamResult(ok, decoderName, message, seconds, start, steadyRtf()))
     } catch (e: AnalysisCancelledException) {
       throw e
     } catch (e: Exception) {
       logW("video decode test failed", e)
-      return withVideoFields(streamResult(false, decoderName, e.rootMessage(), decodedSeconds(), start))
+      return withVideoFields(streamResult(false, decoderName, e.rootMessage(), decodedSeconds(), start, steadyRtf()))
     } finally {
       try {
         codec?.stop()

@@ -61,6 +61,25 @@ internal class AudioPcmDecoder private constructor(
 
   private var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
   private var decodedBefore = false
+  /** Set once the codec has reported its output format; it is not reported again after a flush. */
+  private var outputFormatKnown = false
+
+  // Steady-state decode speed of the most recent [decode]: content time spanned by the output
+  // buffers (pre-roll before the start included, since decoding it is real work) over the wall
+  // time between the first and last of them, so file opening and codec start-up don't count.
+  private var firstOutputNs = 0L
+  private var lastOutputNs = 0L
+  private var firstOutputPtsUs = -1L
+  private var lastOutputPtsUs = -1L
+
+  /**
+   * Content seconds per wall second while the decoder was producing output in the most recent
+   * [decode], or null when it produced fewer than two output buffers.
+   */
+  fun steadyRealtimeFactor(): Double? {
+    if (firstOutputPtsUs < 0 || lastOutputNs <= firstOutputNs || lastOutputPtsUs <= firstOutputPtsUs) return null
+    return ((lastOutputPtsUs - firstOutputPtsUs) / 1e6) / ((lastOutputNs - firstOutputNs) / 1e9)
+  }
   private var floatBuf = FloatArray(0)
   private var shortBuf = ShortArray(0)
 
@@ -73,8 +92,13 @@ internal class AudioPcmDecoder private constructor(
   fun decode(startUs: Long, maxSeconds: Double, wallCapMs: Long, sink: PcmSink): Long {
     deliveredFrames = 0
     samplesRead = 0
+    firstOutputPtsUs = -1L
+    lastOutputPtsUs = -1L
     if (decodedBefore) codec.flush()
     decodedBefore = true
+    // The codec announces its output format once, on the first decode; a later decode (the next
+    // sampled-loudness window) gets a fresh sink that must still hear it before any samples.
+    if (outputFormatKnown) sink.onFormat(sampleRate, channelCount)
     extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
     val info = MediaCodec.BufferInfo()
@@ -114,6 +138,15 @@ internal class AudioPcmDecoder private constructor(
       when {
         outIdx >= 0 -> {
           lastProgress = now
+          if (info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+            val t = System.nanoTime()
+            if (firstOutputPtsUs < 0) {
+              firstOutputPtsUs = info.presentationTimeUs
+              firstOutputNs = t
+            }
+            lastOutputPtsUs = info.presentationTimeUs
+            lastOutputNs = t
+          }
           var endOfStream = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
           if (info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
             deliver(outIdx, info, startUs, limitFrames, sink)
@@ -146,6 +179,7 @@ internal class AudioPcmDecoder private constructor(
       AudioFormat.ENCODING_PCM_16BIT
     }
     logD("audio output format: $decoderName ${sampleRate}Hz ${channelCount}ch encoding=$pcmEncoding")
+    outputFormatKnown = true
     sink.onFormat(sampleRate, channelCount)
   }
 
