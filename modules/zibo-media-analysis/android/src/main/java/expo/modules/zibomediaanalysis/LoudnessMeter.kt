@@ -23,6 +23,7 @@ internal object LoudnessResults {
     meter: String,
     decoderName: String?,
     wallMs: Long,
+    meterMs: Long? = null,
   ): Map<String, Any?> {
     val m = LinkedHashMap<String, Any?>()
     m["ok"] = ok
@@ -38,6 +39,7 @@ internal object LoudnessResults {
     m["meter"] = meter
     if (decoderName != null) m["decoderName"] = decoderName
     m["wallMs"] = wallMs
+    if (meterMs != null) m["meterMs"] = meterMs
     m["realtimeFactor"] = if (wallMs > 0) analysedSeconds / (wallMs / 1000.0) else 0.0
     return m
   }
@@ -68,14 +70,21 @@ internal object LoudnessResults {
 internal class LoudnessMeter(private val context: Context, private val cancel: CancelToken) {
 
   /** Receives PCM for one state; the state is created lazily once the real output format is known. */
-  private class StateSink(private val onState: (Ebur128) -> Unit) : PcmSink {
+  private class StateSink(
+    private val truePeak: Boolean,
+    private val onState: (Ebur128) -> Unit,
+  ) : PcmSink {
     var state: Ebur128? = null
+      private set
+
+    /** Time spent inside libebur128, so decode cost and meter cost can be told apart. */
+    var meterNs = 0L
       private set
 
     override fun onFormat(sampleRate: Int, channels: Int) {
       val s = state
       if (s == null) {
-        val created = Ebur128(channels, sampleRate)
+        val created = Ebur128(channels, sampleRate, truePeak)
         state = created
         onState(created)
       } else {
@@ -86,11 +95,14 @@ internal class LoudnessMeter(private val context: Context, private val cancel: C
     }
 
     override fun onSamples(samples: FloatArray, frames: Int) {
-      checkNotNull(state) { "Samples before output format" }.addFrames(samples, frames)
+      val s = checkNotNull(state) { "Samples before output format" }
+      val t = System.nanoTime()
+      s.addFrames(samples, frames)
+      meterNs += System.nanoTime() - t
     }
   }
 
-  fun measure(uri: String, audioTrack: Int, windows: List<LoudnessWindow>): Map<String, Any?> {
+  fun measure(uri: String, audioTrack: Int, windows: List<LoudnessWindow>, truePeak: Boolean): Map<String, Any?> {
     val start = System.nanoTime()
     val sampled = windows.isNotEmpty()
     val mode = if (sampled) "sampled" else "full"
@@ -98,6 +110,7 @@ internal class LoudnessMeter(private val context: Context, private val cancel: C
     var decoder: AudioPcmDecoder? = null
     var analysedFrames = 0L
     var sampleRate = 0
+    var meterNs = 0L
     try {
       decoder = AudioPcmDecoder.open(context, uri, audioTrack, cancel)
       val durationSeconds = if (decoder.durationUs > 0) decoder.durationUs / 1_000_000.0 else 0.0
@@ -106,10 +119,11 @@ internal class LoudnessMeter(private val context: Context, private val cancel: C
       val runs: List<LoudnessWindow?> = if (sampled) windows else listOf(null)
       for (w in runs) {
         cancel.throwIfCancelled()
-        val sink = StateSink { states.add(it) }
+        val sink = StateSink(truePeak) { states.add(it) }
         val startUs = if (w == null) 0L else Math.round(w.startSeconds * 1_000_000.0)
         val maxSeconds = w?.durationSeconds ?: Double.POSITIVE_INFINITY
         val frames = decoder.decode(startUs, maxSeconds, /* wallCapMs= */ 0, sink)
+        meterNs += sink.meterNs
         analysedFrames += frames
         sampleRate = decoder.sampleRate
         val state = sink.state
@@ -142,6 +156,7 @@ internal class LoudnessMeter(private val context: Context, private val cancel: C
         meter = "ebur128",
         decoderName = decoder.decoderName,
         wallMs = elapsedMs(start),
+        meterMs = meterNs / 1_000_000L,
       )
     } catch (e: AnalysisCancelledException) {
       throw e

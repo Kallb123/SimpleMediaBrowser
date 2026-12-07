@@ -54,6 +54,7 @@ internal class FfmpegMeter : FfmpegLoudnessMeter {
     uri: String,
     audioTrack: Int,
     windows: List<LoudnessWindow>,
+    truePeak: Boolean,
     cancel: CancelToken,
   ): Map<String, Any?> {
     val start = System.nanoTime()
@@ -61,7 +62,7 @@ internal class FfmpegMeter : FfmpegLoudnessMeter {
     try {
       // The result run: the whole track, or all windows concatenated into one ebur128 pass
       // (concatenation is what gives a properly gated integrated loudness over the sample).
-      val main = run(context, uri, audioTrack, windows, cancel)
+      val main = run(context, uri, audioTrack, windows, truePeak, cancel)
       val summary = main.summary
       if (main.error != null || summary == null) {
         return failure(main.error ?: "No ebur128 summary in FFmpeg output", mode, main.durationSeconds, start)
@@ -72,7 +73,7 @@ internal class FfmpegMeter : FfmpegLoudnessMeter {
       val perWindow = ArrayList<Double>()
       if (windows.size > 1) {
         for (w in windows) {
-          val r = run(context, uri, audioTrack, listOf(w), cancel)
+          val r = run(context, uri, audioTrack, listOf(w), truePeak, cancel)
           r.summary?.integratedLufs?.let { perWindow.add(it) }
         }
       }
@@ -109,9 +110,10 @@ internal class FfmpegMeter : FfmpegLoudnessMeter {
     uri: String,
     audioTrack: Int,
     windows: List<LoudnessWindow>,
+    truePeak: Boolean,
     cancel: CancelToken,
   ): Run {
-    val args = buildArgs(context, uri, audioTrack, windows)
+    val args = buildArgs(context, uri, audioTrack, windows, truePeak)
     logD("ffmpeg ${args.joinToString(" ")}")
     val begin = System.nanoTime()
     val session = execute(args, cancel)
@@ -129,8 +131,15 @@ internal class FfmpegMeter : FfmpegLoudnessMeter {
    * Windows: one `-ss S -t D -i IN` per window (accurate input seek, so only the window is
    * decoded), their audio concatenated and fed to a single ebur128.
    */
-  private fun buildArgs(context: Context, uri: String, audioTrack: Int, windows: List<LoudnessWindow>): Array<String> {
-    val meter = "ebur128=peak=sample+true:framelog=quiet"
+  private fun buildArgs(
+    context: Context,
+    uri: String,
+    audioTrack: Int,
+    windows: List<LoudnessWindow>,
+    truePeak: Boolean,
+  ): Array<String> {
+    // Same peak work as meter B, so the bake-off compares like with like.
+    val meter = if (truePeak) "ebur128=peak=sample+true:framelog=quiet" else "ebur128=peak=sample:framelog=quiet"
     val args = ArrayList<String>()
     args += listOf("-hide_banner", "-nostats")
     if (windows.isEmpty()) {

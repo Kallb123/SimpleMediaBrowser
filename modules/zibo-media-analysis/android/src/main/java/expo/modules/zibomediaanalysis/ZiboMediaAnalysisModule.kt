@@ -95,6 +95,7 @@ class ZiboMediaAnalysisModule : Module() {
           uri,
           audioTrackOf(options) ?: 0,
           windowsOf(options),
+          truePeakOf(options),
         )
       }
     }
@@ -111,7 +112,7 @@ class ZiboMediaAnalysisModule : Module() {
         )
       } else {
         runAsync(promise) {
-          meter.measure(context, uri, audioTrackOf(options) ?: 0, windowsOf(options), cancelToken)
+          meter.measure(context, uri, audioTrackOf(options) ?: 0, windowsOf(options), truePeakOf(options), cancelToken)
         }
       }
     }
@@ -122,6 +123,9 @@ class ZiboMediaAnalysisModule : Module() {
   }
 
   private fun audioTrackOf(options: Map<String, Any?>): Int? = options["audioTrack"].asIntOrNull()
+
+  /** `options.truePeak`, default false (see ebur128_jni.c for why it is optional). */
+  private fun truePeakOf(options: Map<String, Any?>): Boolean = options["truePeak"] == true
 
   /** `options.windows` as typed windows; malformed entries are skipped. */
   private fun windowsOf(options: Map<String, Any?>): List<LoudnessWindow> {

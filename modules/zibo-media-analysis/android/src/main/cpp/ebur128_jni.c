@@ -11,14 +11,19 @@
 
 #define JNI_FN(name) Java_expo_modules_zibomediaanalysis_Ebur128Jni_##name
 
-/* Integrated + loudness range + true peak (which implies sample peak). */
-#define ZIBO_MODE (EBUR128_MODE_I | EBUR128_MODE_LRA | EBUR128_MODE_TRUE_PEAK | EBUR128_MODE_SAMPLE_PEAK)
+/*
+ * Integrated + loudness range + sample peak, plus true peak when asked for. True peak runs a 4x
+ * oversampling filter over every sample and is most of the meter's CPU time (about 80 % in a host
+ * benchmark), and the plan only needs it for boost (M8), so it is optional.
+ */
+#define ZIBO_MODE (EBUR128_MODE_I | EBUR128_MODE_LRA | EBUR128_MODE_SAMPLE_PEAK)
 
-JNIEXPORT jlong JNICALL JNI_FN(create)(JNIEnv* env, jobject thiz, jint channels, jint sample_rate) {
+JNIEXPORT jlong JNICALL JNI_FN(create)(JNIEnv* env, jobject thiz, jint channels, jint sample_rate, jboolean true_peak) {
   (void) env;
   (void) thiz;
   if (channels <= 0 || sample_rate <= 0) return 0;
-  ebur128_state* st = ebur128_init((unsigned int) channels, (unsigned long) sample_rate, ZIBO_MODE);
+  int mode = ZIBO_MODE | (true_peak ? EBUR128_MODE_TRUE_PEAK : 0);
+  ebur128_state* st = ebur128_init((unsigned int) channels, (unsigned long) sample_rate, mode);
   if (!st) return 0;
 
   /*

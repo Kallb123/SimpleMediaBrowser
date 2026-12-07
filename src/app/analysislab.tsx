@@ -67,6 +67,7 @@ interface Stages {
     ebur128Full: boolean;
     ffmpegSampled: boolean;
     ffmpegFull: boolean;
+    truePeak: boolean;
     player: boolean;
 }
 type VolumeChoice = '1' | '0.5' | 'floor';
@@ -280,7 +281,7 @@ export default function AnalysisLabScreen() {
     const [showDecoders, setShowDecoders] = useState(false);
     const [folders, setFolders] = useState<LabFolder[]>([]);
     const [stages, setStages] = useState<Stages>({
-        decode: true, ebur128Sampled: true, ebur128Full: false, ffmpegSampled: false, ffmpegFull: false, player: true,
+        decode: true, ebur128Sampled: true, ebur128Full: false, ffmpegSampled: false, ffmpegFull: false, truePeak: false, player: true,
     });
     const [results, setResults] = useState<LabFileResult[]>([]);
     const [running, setRunning] = useState(false);
@@ -420,7 +421,7 @@ export default function AnalysisLabScreen() {
                 if (audioTrack !== undefined) {
                     const windows = sampleWindows(probe.durationSeconds ?? 0);
                     const measure = async (slot: MeterSlot, label: string, sampled: boolean, ffmpeg: boolean) => {
-                        const options = { audioTrack, windows: sampled ? windows : undefined };
+                        const options = { audioTrack, windows: sampled ? windows : undefined, truePeak: stages.truePeak };
                         const r = await step(`measuring (${label})`, () => ffmpeg ? mod.measureLoudnessFfmpeg(file.uri, options) : mod.measureLoudness(file.uri, options));
                         if (r) res.loudness[slot] = r;
                     };
@@ -652,6 +653,7 @@ export default function AnalysisLabScreen() {
                     <ToggleRow label="Loudness: ebur128, full" description="Slow: decodes the whole audio track." value={stages.ebur128Full} onChange={setStage('ebur128Full')} disabled={running} />
                     <ToggleRow label="Loudness: FFmpeg, sampled" description={ffmpegOk ? undefined : 'This build has no FFmpeg meter.'} value={stages.ffmpegSampled} onChange={setStage('ffmpegSampled')} disabled={running || !ffmpegOk} />
                     <ToggleRow label="Loudness: FFmpeg, full" description={ffmpegOk ? 'Slow: decodes the whole audio track.' : 'This build has no FFmpeg meter.'} value={stages.ffmpegFull} onChange={setStage('ffmpegFull')} disabled={running || !ffmpegOk} />
+                    <ToggleRow label="Measure true peak" description="Both meters. Slow (4× oversampling); only needed for boosting quiet items later." value={stages.truePeak} onChange={setStage('truePeak')} disabled={running} />
                     <ToggleRow label="Player cross-check (expo-video)" description="Video files only." value={stages.player} onChange={setStage('player')} disabled={running} />
                 </Card>
 
@@ -727,7 +729,7 @@ export default function AnalysisLabScreen() {
                                 return (
                                     <ThemedText key={slot} style={styles.small}>
                                         {m.ok
-                                            ? `${slot}: ${fmtNum(m.integratedLufs, 2)} LUFS · ${fmtNum(m.realtimeFactor)}× · ${fmtNum(m.wallMs / 1000)} s${m.mode === 'full' && slot.endsWith('Sampled') ? ' (full: too short to sample)' : ''}${delta !== null ? ` · Δref ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}` : ''}`
+                                            ? `${slot}: ${fmtNum(m.integratedLufs, 2)} LUFS · ${fmtNum(m.realtimeFactor)}× · ${fmtNum(m.wallMs / 1000)} s${m.meterMs !== undefined ? ` (meter ${fmtNum(m.meterMs / 1000)} s)` : ''}${m.mode === 'full' && slot.endsWith('Sampled') ? ' (full: too short to sample)' : ''}${delta !== null ? ` · Δref ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}` : ''}`
                                             : `${slot}: FAILED ${m.errorMessage ?? ''}`}
                                     </ThemedText>
                                 );
@@ -776,6 +778,22 @@ export default function AnalysisLabScreen() {
                             );
                         })}
                     </View>
+                    {(() => {
+                        // Gain can only turn down: say so when the floor would need a boost.
+                        const target = vtIndex !== null ? results[vtIndex] : undefined;
+                        const measured = target ? measuredFor(target) : null;
+                        const kind = target ? kindOfName(target.filename) : null;
+                        if (vtChoice !== 'floor' || measured === null || !kind) return null;
+                        const floor = kind === 'audio' ? FLOOR_AUDIOBOOK_LUFS : FLOOR_VIDEO_LUFS;
+                        const gainDb = floor - measured;
+                        return (
+                            <ThemedText style={styles.small}>
+                                {gainDb > 0
+                                    ? `Measured ${fmtNum(measured, 1)} LUFS is ${fmtNum(gainDb, 1)} dB below the ${floor} LUFS floor. Volume can't go above 1.0, so this file stays ${fmtNum(gainDb, 1)} dB quieter than files turned down to the floor.`
+                                    : `Measured ${fmtNum(measured, 1)} LUFS → ${fmtNum(gainDb, 1)} dB to reach the ${floor} LUFS floor.`}
+                            </ThemedText>
+                        );
+                    })()}
                     <View style={styles.row}>
                         <Btn title="Play" onPress={startVolumeTest} disabled={vtIndex === null || vtActive || running} />
                         <Btn title="Stop" onPress={stopVolumeTest} disabled={!vtActive} />

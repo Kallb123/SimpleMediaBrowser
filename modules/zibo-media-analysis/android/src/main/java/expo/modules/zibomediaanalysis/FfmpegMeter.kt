@@ -16,6 +16,7 @@ internal interface FfmpegLoudnessMeter {
     uri: String,
     audioTrack: Int,
     windows: List<LoudnessWindow>,
+    truePeak: Boolean,
     cancel: CancelToken,
   ): Map<String, Any?>
 }

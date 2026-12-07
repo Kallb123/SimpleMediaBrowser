@@ -188,6 +188,11 @@ export interface LoudnessOptions {
   audioTrack: number;
   /** Windows to measure (sampled mode). Omit or empty to measure the whole track (full mode). */
   windows?: LoudnessWindow[];
+  /**
+   * Also measure true peak (default false). It oversamples every sample 4x and is most of the
+   * meter's CPU time; the plan needs it only for boost (M8). Applies to both meters.
+   */
+  truePeak?: boolean;
 }
 
 export interface LoudnessResult {
@@ -209,6 +214,8 @@ export interface LoudnessResult {
   /** Decoder that produced the PCM ('ffmpeg' for the FFmpeg meter). */
   decoderName?: string;
   wallMs: number;
+  /** Meter B only: milliseconds spent inside libebur128; wallMs minus this is decode and I/O. */
+  meterMs?: number;
   /** analysedSeconds / (wallMs / 1000). */
   realtimeFactor: number;
 }

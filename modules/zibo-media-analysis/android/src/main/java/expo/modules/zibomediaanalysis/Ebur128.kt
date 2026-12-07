@@ -10,8 +10,8 @@ internal object Ebur128Jni {
     System.loadLibrary("zibo_ebur128")
   }
 
-  /** Mode is fixed in C: integrated + LRA + true peak + sample peak. Returns 0 on failure. */
-  external fun create(channels: Int, sampleRate: Int): Long
+  /** Integrated + LRA + sample peak, plus true peak when [truePeak]. Returns 0 on failure. */
+  external fun create(channels: Int, sampleRate: Int, truePeak: Boolean): Long
   external fun destroy(handle: Long)
 
   /** Adds [frames] interleaved frames from the start of [samples]. Returns 0 on success. */
@@ -36,8 +36,8 @@ internal object Ebur128Jni {
  * One EBU R128 / ITU-R BS.1770-4 measurement (meter B). Feed interleaved float frames, read
  * loudness and peaks. Not thread-safe.
  */
-internal class Ebur128(val channels: Int, val sampleRate: Int) : AutoCloseable {
-  internal var handle: Long = Ebur128Jni.create(channels, sampleRate)
+internal class Ebur128(val channels: Int, val sampleRate: Int, val truePeak: Boolean) : AutoCloseable {
+  internal var handle: Long = Ebur128Jni.create(channels, sampleRate, truePeak)
     private set
 
   init {
@@ -54,8 +54,8 @@ internal class Ebur128(val channels: Int, val sampleRate: Int) : AutoCloseable {
 
   fun loudnessRange(): Double = Ebur128Jni.loudnessRange(handle)
 
-  /** Highest true peak over all channels, linear. */
-  fun truePeakLinear(): Double = maxOverChannels { Ebur128Jni.truePeak(handle, it) }
+  /** Highest true peak over all channels, linear; NaN when the state was made without true peak. */
+  fun truePeakLinear(): Double = if (truePeak) maxOverChannels { Ebur128Jni.truePeak(handle, it) } else Double.NaN
 
   /** Highest sample peak over all channels, linear. */
   fun samplePeakLinear(): Double = maxOverChannels { Ebur128Jni.samplePeak(handle, it) }

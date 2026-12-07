@@ -78,6 +78,10 @@ Needs `ffmpeg` and `ffprobe` on the PATH. Copy `reference.json` to the device.
 2. **Add test folder** for each storage type and label it (`internal`, `microSD`, `network`).
 3. Stages: leave the defaults (decode test, ebur128 sampled, player cross-check) on. Turn on
    **ebur128 full** for the bake-off run, and the two **FFmpeg** stages on the FFmpeg build.
+   **Measure true peak** is off by default: it is most of libebur128's CPU time and the plan
+   needs it only for boost. Do one run with it on to see what it costs on the device; the
+   `*_meter_ms` CSV columns show time spent in the meter, the rest of `*_wall_ms` being decode
+   and I/O.
 4. **Run.** Full-mode stages on the long files take a while on a TV box: that time is itself a
    result.
    The player cross-check loads each video muted and plays it for up to 6 s. A file that loads
@@ -103,6 +107,13 @@ For one video and one audiobook file:
 - **Floors:** play a typical loud film and a typical audiobook at the **floor** preset (gain to
   −26 LUFS video / −20 LUFS audiobook, from the ebur128 measurement) on a phone speaker at full
   device volume. Pass: comfortably loud enough.
+- **Floors and quiet files:** volume can only turn a file down. A file measured quieter than the
+  floor plays at 1.0 and stays that much quieter than files turned down to the floor; the panel
+  says so. First Pixel 6 run: two Paw Patrol episodes measured −23.3 and −32.0 LUFS. At the
+  −26 floor the loud one went to 0.73 and the quiet one stayed at 1.0, 6 dB quieter, which was
+  audible. Levelling them by turning down only would need a target at or below −32 LUFS, so the
+  real question for Q5 is whether −32 (or the library's P10) is loud enough at full device
+  volume on the Fire HD, or whether boost (plan M8) is needed.
 
 Play-next can't be tested before M7 (the real player sets the volume in its setup callback, and
 play-next remounts the screen), so it is not part of M0.
