@@ -11,7 +11,13 @@
     "preview": {
       "distribution": "internal"
     },
-    "production": {}
+    "production": {},
+    "analysis-lab": {
+      "extends": "preview",
+      "env": {
+        "ZIBO_ANALYSIS_FFMPEG": "1"
+      }
+    }
   },
   "submit": {
     "production": {}

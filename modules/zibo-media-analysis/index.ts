@@ -1,0 +1,226 @@
+/**
+ * zibo-media-analysis: the local Expo module behind library analysis (docs/library-analysis-plan.md).
+ *
+ * This is the M0 spike surface: enough to answer the plan's feasibility questions on real
+ * devices from the Analysis lab screen (src/app/analysislab.tsx). M1 hardens it into the
+ * production probe / checkSupport / decodeTest API.
+ *
+ * Android only. On any other platform, or a build without the module (Expo Go, web, Jest),
+ * `ZiboMediaAnalysis` is null and callers must say the lab is unavailable.
+ */
+import { requireOptionalNativeModule } from 'expo';
+
+/** What one decoder on this device advertises (`MediaCodecList.REGULAR_CODECS`). */
+export interface DecoderInfo {
+  name: string;
+  /** MIME types it decodes. */
+  types: string[];
+  /** API 29+: `isHardwareAccelerated`; undefined before. */
+  hardwareAccelerated?: boolean;
+  /** API 29+: `isSoftwareOnly`; undefined before. */
+  softwareOnly?: boolean;
+  /** API 29+: `isAlias`; undefined before. */
+  alias?: boolean;
+}
+
+/** An audio output the system can route to right now (`AudioManager.getDevices(GET_DEVICES_OUTPUTS)`). */
+export interface AudioOutputInfo {
+  /** Readable type, e.g. 'builtin-speaker', 'hdmi', 'bluetooth-a2dp', 'usb', or `type-<n>`. */
+  type: string;
+  productName?: string;
+  /** `AudioFormat.ENCODING_*` names it accepts, e.g. ['PCM_16BIT', 'AC3', 'E_AC3']. Empty = unknown/any PCM. */
+  encodings: string[];
+}
+
+/** Identifies the device's decoding and display capabilities; a change means verdicts are stale. */
+export interface DeviceProfile {
+  /** Stable hash of fingerprint + decoder list + HDR capabilities (hex). */
+  profileHash: string;
+  /** `Build.FINGERPRINT`. */
+  fingerprint: string;
+  manufacturer: string;
+  model: string;
+  sdkInt: number;
+  /** `Build.SUPPORTED_ABIS`, most preferred first. */
+  supportedAbis: string[];
+  /** True when the process runs 64-bit (`Process.is64Bit()`). */
+  is64BitProcess: boolean;
+  decoders: DecoderInfo[];
+  display: {
+    /** 'hdr10' | 'hlg' | 'dolby-vision' | 'hdr10-plus' present on the default display. */
+    hdrTypes: string[];
+    widthPx: number;
+    heightPx: number;
+    refreshRate: number;
+  };
+  audioOutputs: AudioOutputInfo[];
+  /** `MediaLibraryInfo.VERSION`. */
+  media3Version: string;
+  /** Whether this build carries the optional FFmpegKit meter (the `ZIBO_ANALYSIS_FFMPEG` build flag). */
+  ffmpegAvailable: boolean;
+}
+
+export type TrackKind = 'video' | 'audio' | 'subtitle' | 'other';
+export type ColorTransfer = 'sdr' | 'pq' | 'hlg' | 'unknown';
+
+/** Device-independent facts about one track, from Media3's own extractors. */
+export interface ProbeTrack {
+  /** Position across the whole file, in the order Media3 lists the track groups (group-major). */
+  index: number;
+  kind: TrackKind;
+  /** Position among tracks of the same kind (0 = first audio track). decodeTest / measureLoudness take this. */
+  kindIndex: number;
+  /** `Format.sampleMimeType`, e.g. 'video/hevc', 'audio/ac3', 'application/x-subrip'. */
+  mimeType: string;
+  /** `Format.containerMimeType`, when set. */
+  containerMimeType?: string;
+  /** `Format.codecs` (RFC 6381), e.g. 'hvc1.2.4.L120.B0'. */
+  codecs?: string;
+  language?: string;
+  label?: string;
+  /** `C.SELECTION_FLAG_DEFAULT`. */
+  isDefault: boolean;
+  /** `C.SELECTION_FLAG_FORCED`. */
+  isForced: boolean;
+  width?: number;
+  height?: number;
+  frameRate?: number;
+  colorTransfer?: ColorTransfer;
+  channels?: number;
+  sampleRate?: number;
+  /** `Format.bitrate` (or average/peak), bits per second. */
+  bitrate?: number;
+}
+
+export type ProbeError = 'unreadable' | 'unsupported-container' | 'timeout' | 'other';
+
+export interface ProbeResult {
+  ok: boolean;
+  error?: ProbeError;
+  errorMessage?: string;
+  /** Container MIME type when Media3 reports one (e.g. 'video/x-matroska'), else a guess from the extension. */
+  container?: string;
+  durationSeconds?: number;
+  tracks: ProbeTrack[];
+  /** Wall time the probe took, milliseconds. */
+  wallMs: number;
+}
+
+/** Media3 `RendererCapabilities` format support, as ExoPlayer itself computes it. */
+export type FormatSupport =
+  | 'handled'
+  | 'exceeds-capabilities'
+  | 'unsupported-drm'
+  | 'unsupported-subtype'
+  | 'unsupported-type';
+
+export interface TrackSupport {
+  /** `ProbeTrack.index`. */
+  index: number;
+  support: FormatSupport;
+  /**
+   * True only for 'handled'. This is the same rule as expo-video's `VideoTrack.isSupported`
+   * (`Tracks.Group.isTrackSupported(i)`), so the two should agree.
+   */
+  supported: boolean;
+  /** Name of the decoder Media3 would pick, when it found one. */
+  decoderName?: string;
+  hardwareAccelerated?: boolean;
+}
+
+export interface CheckSupportResult {
+  /** Verdicts from the real Media3 `Format` objects of the probe (re-extracted, so this does file I/O). */
+  live: TrackSupport[];
+  /**
+   * Verdicts from `Format`s rebuilt from the `ProbeTrack` facts alone, no file I/O. M1's
+   * `checkSupport` works this way; any disagreement with `live` means the stored facts are
+   * missing a field that matters.
+   */
+  fromFacts: TrackSupport[];
+  wallMs: number;
+}
+
+export interface DecodeTestOptions {
+  /** `ProbeTrack.kindIndex` of the audio track; omit to skip audio. */
+  audioTrack?: number;
+  /** `ProbeTrack.kindIndex` of the video track; omit to skip video. */
+  videoTrack?: number;
+  /** Audio seconds to decode (default 2). Video always decodes about 1 s. */
+  audioSeconds?: number;
+  /** Where to start, seconds (default: 10 % of the duration, capped at 60 s). */
+  startSeconds?: number;
+}
+
+export interface DecodeStreamResult {
+  ok: boolean;
+  decoderName?: string;
+  errorMessage?: string;
+  /** Content seconds decoded. */
+  decodedSeconds: number;
+  wallMs: number;
+  /** decodedSeconds / (wallMs / 1000). */
+  realtimeFactor: number;
+}
+
+export interface DecodeTestResult {
+  audio?: DecodeStreamResult & {
+    /** True when every decoded sample was exactly zero (a decoder that "works" but outputs silence). */
+    allZero: boolean;
+    /** Highest absolute sample, 0..1. */
+    peak: number;
+  };
+  video?: DecodeStreamResult & { frames: number; frameRate?: number };
+  wallMs: number;
+}
+
+/** A stretch of the track to measure, seconds. */
+export interface LoudnessWindow {
+  startSeconds: number;
+  durationSeconds: number;
+}
+
+export interface LoudnessOptions {
+  /** `ProbeTrack.kindIndex` of the audio track. */
+  audioTrack: number;
+  /** Windows to measure (sampled mode). Omit or empty to measure the whole track (full mode). */
+  windows?: LoudnessWindow[];
+}
+
+export interface LoudnessResult {
+  ok: boolean;
+  errorMessage?: string;
+  /** Gated integrated loudness, ITU-R BS.1770-4. -Infinity becomes null over the bridge. */
+  integratedLufs: number | null;
+  /** True peak (ebur128 / FFmpeg 'peak=true'), dBTP. */
+  truePeakDbtp: number | null;
+  /** Sample peak, dBFS. */
+  samplePeakDbfs: number | null;
+  loudnessRangeLu: number | null;
+  /** Std-dev of the per-window integrated loudness, LU; 0 for full mode or a single window. */
+  spreadLu: number;
+  analysedSeconds: number;
+  durationSeconds: number;
+  mode: 'sampled' | 'full';
+  meter: 'ebur128' | 'ffmpeg';
+  /** Decoder that produced the PCM ('ffmpeg' for the FFmpeg meter). */
+  decoderName?: string;
+  wallMs: number;
+  /** analysedSeconds / (wallMs / 1000). */
+  realtimeFactor: number;
+}
+
+interface ZiboMediaAnalysisNative {
+  deviceProfile(): Promise<DeviceProfile>;
+  probe(contentUri: string): Promise<ProbeResult>;
+  checkSupport(contentUri: string, tracks: ProbeTrack[]): Promise<CheckSupportResult>;
+  decodeTest(contentUri: string, options: DecodeTestOptions): Promise<DecodeTestResult>;
+  /** Meter B: MediaCodec decode + vendored libebur128. */
+  measureLoudness(contentUri: string, options: LoudnessOptions): Promise<LoudnessResult>;
+  /** Meter C: FFmpegKit `-af ebur128=peak=true`. Rejects when `ffmpegAvailable` is false. */
+  measureLoudnessFfmpeg(contentUri: string, options: Omit<LoudnessOptions, 'audioTrack'> & { audioTrack?: number }): Promise<LoudnessResult>;
+  /** Cooperative cancel: the running call rejects with code 'ERR_CANCELLED' at its next checkpoint. */
+  cancel(): void;
+}
+
+/** The native module, or null where it isn't built in. */
+export const ZiboMediaAnalysis = requireOptionalNativeModule<ZiboMediaAnalysisNative>('ZiboMediaAnalysis');
