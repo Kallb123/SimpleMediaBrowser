@@ -1,0 +1,66 @@
+package expo.modules.zibomediaanalysis
+
+import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal const val TAG = "ZiboMediaAnalysis"
+
+// Media3 marks most of what this module uses (MetadataRetriever, MediaExtractorCompat, MediaCodecUtil,
+// renderers) as @UnstableApi. That is an androidx.annotation.RequiresOptIn marker which kotlinc does not
+// enforce (only Android lint does, and the Expo module plugin sets lint abortOnError = false), so no
+// opt-in annotations are needed. The API surface is pinned by the media3 1.8.0 dependency, as in expo-video.
+
+/** Thrown at a cancellation checkpoint; the module turns it into a promise rejection 'ERR_CANCELLED'. */
+internal class AnalysisCancelledException : RuntimeException("Analysis cancelled")
+
+/**
+ * Cooperative cancellation shared by every long-running call. `reset()` is called when a new call
+ * starts, `cancel()` from JS; decode loops and window loops call `throwIfCancelled()`.
+ */
+internal class CancelToken {
+  private val flag = AtomicBoolean(false)
+
+  fun reset() = flag.set(false)
+  fun cancel() = flag.set(true)
+  val isCancelled: Boolean get() = flag.get()
+
+  fun throwIfCancelled() {
+    if (flag.get()) throw AnalysisCancelledException()
+  }
+}
+
+/** One stretch of the track to measure, in seconds (mirrors `LoudnessWindow` in index.ts). */
+internal data class LoudnessWindow(val startSeconds: Double, val durationSeconds: Double)
+
+internal fun logD(message: String) {
+  Log.d(TAG, message)
+}
+
+internal fun logW(message: String, t: Throwable? = null) {
+  if (t != null) Log.w(TAG, message, t) else Log.w(TAG, message)
+}
+
+/** Nanoseconds elapsed since [startNs], as whole milliseconds. */
+internal fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000L
+
+/** `Double`, or null when it is NaN or infinite (those cannot cross the JS bridge as numbers). */
+internal fun Double.finiteOrNull(): Double? = if (isNaN() || isInfinite()) null else this
+
+internal fun Any?.asDoubleOrNull(): Double? = (this as? Number)?.toDouble()
+
+internal fun Any?.asIntOrNull(): Int? = (this as? Number)?.toInt()
+
+/** Message of the innermost cause that has one, for readable error strings. */
+internal fun Throwable.rootMessage(): String {
+  var t: Throwable = this
+  val seen = HashSet<Throwable>()
+  while (t.cause != null && seen.add(t)) t = t.cause!!
+  val outer = this.message
+  val inner = t.message
+  val innerName = t.javaClass.simpleName
+  return when {
+    t === this -> outer ?: innerName
+    outer != null && inner != null && outer != inner -> "$outer ($innerName: $inner)"
+    else -> inner ?: outer ?: innerName
+  }
+}

@@ -56,6 +56,10 @@ SimpleMediaBrowser/
 │   └── svg/                     # Master brand artwork (launcher fg/bg/monochrome, icon); PNGs are rasterised from these
 ├── docs/                        # README screenshots
 ├── scripts/reset-project.js     # Stock Expo "reset to blank template" helper — not app logic
+├── scripts/analysis-reference.mjs # Desktop ffprobe/ffmpeg reference for the library analysis M0 lab
+├── modules/zibo-media-analysis/ # Local Expo module (Android, Kotlin + vendored libebur128): library analysis
+│                                # M0 spike (docs/library-analysis-m0.md). Imported as `@modules/zibo-media-analysis`;
+│                                # null where not built in. FFmpeg meter only with ZIBO_ANALYSIS_FFMPEG=1.
 └── src/
     ├── app/                     # Expo Router file-based routes (screens)
     │   ├── _layout.tsx          # Root layout: Redux Provider, theme, first-time-setup redirect, Stack screens; imports store/wireServices
@@ -1106,7 +1110,7 @@ etc.) can read it; iOS falls back to `Linking.openURL`.
     `__tests__/` folders next to the code; see AGENTS.md).
   - `build-apk.yml`, `eas-build.yaml` — produce release/EAS builds.
 - **TypeScript**: `strict: true`, path alias `@/*` → `src/*`,
-  `@/assets/*` → `assets/*` (`tsconfig.json`).
+  `@/assets/*` → `assets/*`, `@modules/*` → `modules/*` (`tsconfig.json`; mirrored in Jest's `moduleNameMapper`).
 - **Lint**: `eslint-config-expo` flat config (`eslint.config.js`).
 
 ## 15. Known Quirks / Template Leftovers

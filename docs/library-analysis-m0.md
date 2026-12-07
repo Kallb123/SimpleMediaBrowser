@@ -27,8 +27,11 @@ point it at.
 - **With FFmpeg (bake-off B vs C):** run *React Native CI/CD* by hand (Actions → Run workflow) on
   this branch with **analysisFfmpeg** ticked, or build locally with
   `eas build --platform android --profile analysis-lab --local`. Both set
-  `ZIBO_ANALYSIS_FFMPEG=1`, which adds the FFmpegKit AAR (about 10–15 MB per ABI). Never ship
-  this variant.
+  `ZIBO_ANALYSIS_FFMPEG=1`, which adds the `dev.ffmpegkit-maintained:ffmpeg:7.1.7` AAR (about
+  23 MB, LGPL-3.0). Never ship this variant.
+- That AAR carries **arm64-v8a and x86_64 only**, minSdk 24. On a 32-bit device (many Fire TV
+  sticks and cheap boxes) the FFmpeg meter can't load and the lab shows it as unavailable. That is
+  itself an answer to plan §4.2's ABI row: meter C can't run on those devices at all.
 
 The device card at the top of the lab says whether the running build has the FFmpeg meter.
 

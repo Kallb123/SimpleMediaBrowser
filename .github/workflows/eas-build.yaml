@@ -22,7 +22,7 @@ on:
           - all
       analysisFfmpeg:
         type: boolean
-        description: "Library analysis M0: also build in the FFmpegKit meter (adds ~10-15 MB per ABI; spike builds only)"
+        description: "Library analysis M0: also build in the FFmpegKit meter (~23 MB AAR, arm64-v8a/x86_64 only; spike builds only)"
         default: false
 
 # One build per PR; a newer push to the PR cancels the superseded PR build.

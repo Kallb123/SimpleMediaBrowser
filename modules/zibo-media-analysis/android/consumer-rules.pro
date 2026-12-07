@@ -1,0 +1,1 @@
+-keepclasseswithmembernames class expo.modules.zibomediaanalysis.Ebur128Jni { native <methods>; }
