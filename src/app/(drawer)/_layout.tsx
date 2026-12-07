@@ -139,7 +139,9 @@ function CustomDrawerContent(props: DrawerContentComponentProps) {
   };
 
   return (
-    <DrawerContentScrollView {...props} contentContainerStyle={styles.drawerContent}>
+    // Persistent scrollbar (issue #276): on short landscape windows the bottom items are below the
+    // fold, and Android otherwise hides the scrollbar until the user scrolls.
+    <DrawerContentScrollView contentContainerStyle={styles.drawerContent} persistentScrollbar showsVerticalScrollIndicator>
       {MEDIA_SECTIONS.map(({ name, drawerLabel: label, title, separatorBefore }) => {
         const separator = separatorBefore
           ? <View key={`${name}-separator`} style={[styles.drawerSeparator, { backgroundColor: separatorColor }]} />
