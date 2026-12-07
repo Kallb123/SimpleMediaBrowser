@@ -4,7 +4,7 @@ import { createVideoPlayer } from "expo-video";
 import type { VideoThumbnail } from "expo-video";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { librarySink } from "@/scripts/librarySink";
-import { setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster } from "@/store/libraryReducer";
+import { setFileDurations, setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster } from "@/store/libraryReducer";
 import type { IMediaLibrary, IMediaAudiobook, IAudiobookFile, MergeEpisodePayload } from "@/store/libraryReducer";
 import { setIsScanning } from "@/store/scanReducer";
 import type { IMediaSource } from "@/store/settingsReducer";
@@ -12,7 +12,7 @@ import { scanProgressDispatcher } from "@/scripts/scanProgressDispatcher";
 import { logger } from "@/scripts/Logger";
 import { thumbnailCache } from "@/scripts/thumbnailCache";
 import { MetadataService } from "@/scripts/MetadataService";
-import { AUDIO_EXTENSIONS, NON_DIRECTORY_EXTENSIONS, VIDEO_EXTENSIONS, episodeKeyFor, isMediaFile, normalizeShowName, parseFilename, parseFromPath, unnumberedEpisodeKey } from "@/scripts/libraryUtils";
+import { AUDIO_EXTENSIONS, NON_DIRECTORY_EXTENSIONS, audioPartFiles, VIDEO_EXTENSIONS, episodeKeyFor, isMediaFile, normalizeShowName, parseFilename, parseFromPath, unnumberedEpisodeKey } from "@/scripts/libraryUtils";
 import type { IMediaObject, ParsedMetadata, dataSources } from "@/scripts/libraryUtils";
 import { extractYoutubeId, matchPersonalSidecars, parseYtDlpInfoJson, personalFolderKey, personalTitleFromFilename } from "@/scripts/personalLibrary";
 import type { IPersonalVideo } from "@/scripts/personalLibrary";
@@ -128,6 +128,12 @@ const MAX_CONCURRENT_THUMBNAILS = 3;
  * been discovered, to avoid flooding the Redux store with single-file events.
  */
 const PROGRESS_DISPATCH_INTERVAL = 10;
+
+/** Dispatch discovered file lengths to Redux in groups of this many, rather than one per file. */
+const DURATION_BATCH_SIZE = 20;
+
+/** A file that has not reported its length by then is skipped (it is retried on the next scan). */
+const DURATION_PROBE_TIMEOUT_MS = 10_000;
 
 /** Lightweight promise-based semaphore used to cap concurrency. */
 class Semaphore {
@@ -713,6 +719,27 @@ export class FileScanner {
         } else {
             logger.log('FileScanner', 'Thumbnail generation disabled in settings – skipping thumbnail generation step');
         }
+
+        // Read the length of every video / audiobook part that has none recorded yet, for the duration pills.
+        // Not gated by the thumbnail setting: it only parses the container header, no frames are decoded.
+        if (!this._cancelRequested) {
+            const known = librarySink.getState().libraryReducer.fileDurations ?? {};
+            const candidates: { path: string; parsedPath: string }[] = [
+                ...allMediaFiles,
+                ...audiobooks.flatMap((book) => audioPartFiles(book.files)),
+            ];
+            const seen = new Set<string>();
+            const unknown = candidates.filter((f) => {
+                if (known[f.parsedPath] || seen.has(f.parsedPath)) return false;
+                seen.add(f.parsedPath);
+                return true;
+            });
+            if (unknown.length > 0) {
+                await this.readDurationsFor(unknown, thumbSemaphore, allScanUris.length);
+            } else {
+                logger.log('FileScanner', 'All file lengths already known – skipping duration step');
+            }
+        }
         } catch (e) {
             logger.error('FileScanner', `scanAllSources threw an error`, e);
             throw e;
@@ -792,6 +819,96 @@ export class FileScanner {
         // Make sure the last throttled tick (the true final count) reaches the UI.
         scanProgressDispatcher.flush();
         logger.log('FileScanner', `Thumbnail generation done: ${thumbSuccess} succeeded, ${thumbFail} failed`);
+    }
+
+    /**
+     * Reads the length of each file (see {@link probeDuration}) and records it in `fileDurations`,
+     * dispatching in batches and reporting `durations`-phase progress. Callers pass at least one file.
+     */
+    private async readDurationsFor(
+        files: { path: string; parsedPath: string }[],
+        semaphore: Semaphore,
+        filesFound: number,
+    ): Promise<void> {
+        const total = files.length;
+        let completed = 0;
+        let found = 0;
+        let batch: { [parsedPath: string]: number } = {};
+        let batchSize = 0;
+        const flushBatch = () => {
+            if (batchSize === 0) return;
+            librarySink.dispatch(setFileDurations(batch));
+            batch = {};
+            batchSize = 0;
+        };
+        const report = (progress: 'immediate' | 'throttled') => scanProgressDispatcher[progress]({
+            phase: 'durations',
+            filesFound,
+            thumbnailsDone: 0,
+            thumbnailsTotal: 0,
+            metadataDone: 0,
+            metadataTotal: 0,
+            durationsDone: completed,
+            durationsTotal: total,
+        });
+        report('immediate');
+        await Promise.allSettled(
+            files.map(async (file) => {
+                if (this._cancelRequested) return;
+                await semaphore.acquire();
+                try {
+                    if (this._cancelRequested) return;
+                    const seconds = await this.probeDuration(file.path);
+                    if (seconds !== null) {
+                        batch[file.parsedPath] = seconds;
+                        batchSize++;
+                        found++;
+                        if (batchSize >= DURATION_BATCH_SIZE) flushBatch();
+                    }
+                } catch (e) {
+                    logger.warn('FileScanner', `Could not read the length of ${file.parsedPath}`, e);
+                } finally {
+                    semaphore.release();
+                    completed++;
+                    report('throttled');
+                }
+            }),
+        );
+        flushBatch();
+        scanProgressDispatcher.flush();
+        logger.log('FileScanner', `Duration probe done: ${found} of ${total} file length(s) read`);
+    }
+
+    /**
+     * Opens the file in a muted, never-played player and resolves with its length in seconds once the
+     * source has loaded, or `null` when it fails to load or does not within {@link DURATION_PROBE_TIMEOUT_MS}.
+     */
+    private async probeDuration(uri: string): Promise<number | null> {
+        const player = createVideoPlayer(uri);
+        const subscriptions: { remove(): void }[] = [];
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            try { player.muted = true; } catch { /* not essential */ }
+            return await new Promise<number | null>((resolve) => {
+                const valid = (d: unknown): d is number => typeof d === 'number' && Number.isFinite(d) && d > 0;
+                timer = setTimeout(() => resolve(null), DURATION_PROBE_TIMEOUT_MS);
+                subscriptions.push(
+                    player.addListener('sourceLoad', ({ duration }) => resolve(valid(duration) ? duration : null)),
+                    player.addListener('statusChange', ({ status }) => { if (status === 'error') resolve(null); }),
+                );
+                // The source may have loaded before the listeners were attached.
+                if (valid(player.duration)) resolve(player.duration);
+            });
+        } finally {
+            if (timer) clearTimeout(timer);
+            for (const subscription of subscriptions) subscription.remove();
+            const releasable = player as unknown as {
+                release?: () => void;
+                destroy?: () => void;
+            };
+            releasable.release?.();
+            releasable.destroy?.();
+        }
     }
 
     /**

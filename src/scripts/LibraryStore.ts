@@ -30,6 +30,8 @@ export interface PersistedLibrary {
     listenProgress: { [folderKey: string]: IListenProgress };
     /** In-app video resume points: file `parsedPath` → progress (see `libraryReducer`). */
     watchProgress: { [parsedPath: string]: IWatchProgress };
+    /** File lengths in seconds: file `parsedPath` → duration (see `libraryReducer`). */
+    fileDurations: { [parsedPath: string]: number };
 }
 
 export const EMPTY_PERSISTED_LIBRARY: PersistedLibrary = Object.freeze({
@@ -43,6 +45,7 @@ export const EMPTY_PERSISTED_LIBRARY: PersistedLibrary = Object.freeze({
     watched: Object.freeze({}),
     listenProgress: Object.freeze({}),
     watchProgress: Object.freeze({}),
+    fileDurations: Object.freeze({}),
 });
 
 /**
@@ -64,20 +67,21 @@ export function pickPersistedLibrary(state: Partial<Record<string, unknown>> | n
         watched: (s.watched as PersistedLibrary['watched'] | undefined) ?? EMPTY_PERSISTED_LIBRARY.watched,
         listenProgress: (s.listenProgress as PersistedLibrary['listenProgress'] | undefined) ?? EMPTY_PERSISTED_LIBRARY.listenProgress,
         watchProgress: (s.watchProgress as PersistedLibrary['watchProgress'] | undefined) ?? EMPTY_PERSISTED_LIBRARY.watchProgress,
+        fileDurations: (s.fileDurations as PersistedLibrary['fileDurations'] | undefined) ?? EMPTY_PERSISTED_LIBRARY.fileDurations,
     };
 }
 
 // ── Database abstraction ──────────────────────────────────────────────────────
 
 /** Whole-collection keys stored in the `kv` table, one JSON document each. */
-const KV_KEYS = ['movies', 'audiobooks', 'mediaOverrides', 'thumbnails', 'watched', 'listenProgress', 'watchProgress', 'personal', 'personalFolderPosters'] as const;
+const KV_KEYS = ['movies', 'audiobooks', 'mediaOverrides', 'thumbnails', 'watched', 'listenProgress', 'watchProgress', 'fileDurations', 'personal', 'personalFolderPosters'] as const;
 
 /**
  * kv keys added after the first release of this layout. Stores written by an older
  * app lack them, which is expected (not worth a warning) and needs no version bump:
  * the row is simply created on the next save, and older apps ignore rows they don't know.
  */
-const KV_KEYS_ADDED_LATER: ReadonlySet<string> = new Set(['watched', 'listenProgress', 'watchProgress', 'personal', 'personalFolderPosters']);
+const KV_KEYS_ADDED_LATER: ReadonlySet<string> = new Set(['watched', 'listenProgress', 'watchProgress', 'fileDurations', 'personal', 'personalFolderPosters']);
 
 /** Everything {@link LibraryDb.readAll} returns: raw rows, parsed and validated by {@link LibraryStore.load}. */
 export interface LibraryDbContents {
@@ -212,6 +216,7 @@ interface Baseline {
     watched: PersistedLibrary['watched'] | undefined;
     listenProgress: PersistedLibrary['listenProgress'] | undefined;
     watchProgress: PersistedLibrary['watchProgress'] | undefined;
+    fileDurations: PersistedLibrary['fileDurations'] | undefined;
     /** Show name → show object last written to its row. */
     showRefs: Map<string, IMediaShow>;
 }
@@ -244,6 +249,7 @@ const baselineOf = (lib: PersistedLibrary): Baseline => ({
     watched: lib.watched,
     listenProgress: lib.listenProgress,
     watchProgress: lib.watchProgress,
+    fileDurations: lib.fileDurations,
     showRefs: new Map(Object.entries(lib.mediaLibrary)),
 });
 
@@ -319,10 +325,11 @@ export class LibraryStore {
             watched: {},
             listenProgress: {},
             watchProgress: {},
+            fileDurations: {},
         };
         const baseline = baselineOf(lib);
         // A missing key stays "unwritten" in the baseline so the next save recreates it.
-        baseline.movies = baseline.audiobooks = baseline.mediaOverrides = baseline.thumbnails = baseline.watched = baseline.listenProgress = baseline.watchProgress = baseline.personal = baseline.personalFolderPosters = undefined;
+        baseline.movies = baseline.audiobooks = baseline.mediaOverrides = baseline.thumbnails = baseline.watched = baseline.listenProgress = baseline.watchProgress = baseline.fileDurations = baseline.personal = baseline.personalFolderPosters = undefined;
         for (const key of KV_KEYS) {
             const row = contents.kv.find(r => r.key === key);
             if (!row) {
@@ -440,7 +447,8 @@ export class LibraryStore {
             || lib.thumbnails !== b.thumbnails
             || lib.watched !== b.watched
             || lib.listenProgress !== b.listenProgress
-            || lib.watchProgress !== b.watchProgress;
+            || lib.watchProgress !== b.watchProgress
+            || lib.fileDurations !== b.fileDurations;
     }
 
     /**

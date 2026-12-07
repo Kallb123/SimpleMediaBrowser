@@ -245,6 +245,12 @@ export interface LibraryState {
    * the video counts as watched, so the next play starts from the beginning.
    */
   watchProgress: { [parsedPath: string]: IWatchProgress };
+  /**
+   * Length in seconds of a media file (video, or audiobook part): file `parsedPath` → duration.
+   * Like `watched`, it sits beside the scanned objects so rescans don't lose it; entries for
+   * files that no longer exist are harmless. Unlike `watchProgress` it is kept once watched.
+   */
+  fileDurations: { [parsedPath: string]: number };
 }
 
 // Define the initial state using that type
@@ -259,6 +265,7 @@ const initialState: LibraryState = {
   watched: {},
   listenProgress: {},
   watchProgress: {},
+  fileDurations: {},
 }
 
 export const settingsSlice = createSlice({
@@ -282,6 +289,7 @@ export const settingsSlice = createSlice({
       state.watched = action.payload.watched ?? {};
       state.listenProgress = action.payload.listenProgress ?? {};
       state.watchProgress = action.payload.watchProgress ?? {};
+      state.fileDurations = action.payload.fileDurations ?? {};
     },
     setMediaLibrary: (state, action: PayloadAction<IMediaLibrary>) => {
       state.mediaLibrary = action.payload;
@@ -480,6 +488,13 @@ export const settingsSlice = createSlice({
       for (const [key, progress] of Object.entries(action.payload)) {
         const existing = state.watchProgress[key];
         if (existing === undefined || progress.updatedAt > existing.updatedAt) state.watchProgress[key] = progress;
+      }
+    },
+    /** Merges known file lengths (seconds) in; invalid values are ignored and unchanged ones don't touch the state. */
+    setFileDurations: (state, action: PayloadAction<{ [parsedPath: string]: number }>) => {
+      for (const [key, seconds] of Object.entries(action.payload)) {
+        if (!Number.isFinite(seconds) || seconds <= 0) continue;
+        if (state.fileDurations[key] !== seconds) state.fileDurations[key] = seconds;
       }
     },
     clearShowMetadata: (state, action: PayloadAction<string>) => {
@@ -765,7 +780,7 @@ export const settingsSlice = createSlice({
   },
 })
 
-export const { hydrateLibrary, setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, updatePersonalMetadata, clearPersonalMetadata, setPersonalLastOpened, appendAudiobookBatch, setAudiobookPoster, updateAudiobookMetadata, clearAudiobookMetadata, setThumbnail, clearThumbnails, updateShowMetadata, updateMovieMetadata, setMediaOverride, clearMediaOverride, markWatched, markUnwatched, mergeWatched, setListenProgress, clearListenProgress, mergeListenProgress, setWatchProgress, clearWatchProgress, mergeWatchProgress, clearShowMetadata, clearMovieMetadata, clearEpisodeMetadata, setEpisodeLastOpened, setMovieLastOpened, setAudiobookLastOpened, clearLibraryAndMovies, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster, mergeDuplicateShows, clearPosterOverrides, clearTvdbPosterOverrides, clearAllOverrides, updateSeasonEpisodeMetadata, clearShowEpisodeMetadata } = settingsSlice.actions;
+export const { hydrateLibrary, setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, updatePersonalMetadata, clearPersonalMetadata, setPersonalLastOpened, appendAudiobookBatch, setAudiobookPoster, updateAudiobookMetadata, clearAudiobookMetadata, setThumbnail, clearThumbnails, updateShowMetadata, updateMovieMetadata, setMediaOverride, clearMediaOverride, markWatched, markUnwatched, mergeWatched, setListenProgress, clearListenProgress, mergeListenProgress, setWatchProgress, clearWatchProgress, mergeWatchProgress, setFileDurations, clearShowMetadata, clearMovieMetadata, clearEpisodeMetadata, setEpisodeLastOpened, setMovieLastOpened, setAudiobookLastOpened, clearLibraryAndMovies, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster, mergeDuplicateShows, clearPosterOverrides, clearTvdbPosterOverrides, clearAllOverrides, updateSeasonEpisodeMetadata, clearShowEpisodeMetadata } = settingsSlice.actions;
 
 // Other code such as selectors can use the imported `RootState` type
 export const selectMediaLibrary = (state: RootState) => state.libraryReducer.mediaLibrary;
@@ -777,6 +792,7 @@ export const selectThumbnails = (state: RootState) => state.libraryReducer.thumb
 export const selectMediaOverrides = (state: RootState) => state.libraryReducer.mediaOverrides;
 export const selectWatched = (state: RootState) => state.libraryReducer.watched;
 export const selectListenProgress = (state: RootState) => state.libraryReducer.listenProgress;
+export const selectFileDurations = (state: RootState) => state.libraryReducer.fileDurations;
 export const selectWatchProgress = (state: RootState) => state.libraryReducer.watchProgress;
 
 /** True when `keys` is non-empty and every key is marked watched (an empty folder is never "all watched"). */

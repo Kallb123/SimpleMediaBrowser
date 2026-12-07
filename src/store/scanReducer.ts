@@ -4,7 +4,7 @@ import type { RootState } from './store';
 /** Progress information for an in-progress scan. */
 export interface ScanProgress {
   /** Current phase of the scan. */
-  phase: 'idle' | 'collecting' | 'thumbnails' | 'enriching';
+  phase: 'idle' | 'collecting' | 'thumbnails' | 'durations' | 'enriching';
   /** Number of media files found so far during the collecting phase. */
   filesFound: number;
   /** Number of thumbnails successfully generated or failed so far. */
@@ -15,6 +15,10 @@ export interface ScanProgress {
   metadataDone: number;
   /** Total number of metadata items to process during enrichment. */
   metadataTotal: number;
+  /** Number of files whose length has been read (or failed) so far during the 'durations' phase. */
+  durationsDone?: number;
+  /** Total number of files whose length is read during the 'durations' phase. */
+  durationsTotal?: number;
   /**
    * 1-based index of the source currently being collected.
    * Only present during the 'collecting' phase when there is more than one source.

@@ -1,4 +1,5 @@
 import { configureStore } from '@reduxjs/toolkit';
+import { createVideoPlayer } from 'expo-video';
 import { FileScanner } from '@/scripts/FileScanner';
 import type { SmbJsonData } from '@/scripts/SmbTypes';
 import libraryReducer, { setPersonal, setPersonalFolderPosters } from '@/store/libraryReducer';
@@ -1004,5 +1005,84 @@ describe('FileScanner.scanAllSources (personal sources)', () => {
 
       expect(mockEnrichSelection).not.toHaveBeenCalled();
     });
+  });
+});
+
+// ── scanAllSources: file duration probe ──────────────────────────────────────
+
+describe('FileScanner.scanAllSources (durations)', () => {
+  const ROOT = 'content://tree/root';
+  const makeStore = () => configureStore({
+    reducer: { libraryReducer, settingsReducer, scanReducer },
+    middleware: (getDefault) => getDefault({ serializableCheck: false, immutableCheck: false }),
+  });
+  let store: ReturnType<typeof makeStore>;
+  const child = (name: string) => `${ROOT}/${encodeURIComponent(name)}`;
+  const probed: string[] = [];
+
+  /** Fake players: `sourceLoad` fires on subscription with the length registered for the uri; `failing` ones report an error. */
+  const lengths = new Map<string, number>();
+  const failing = new Set<string>();
+  const released = jest.fn();
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockFs.dirs.clear();
+    mockFs.texts.clear();
+    mockFs.existing.clear();
+    probed.length = 0;
+    lengths.clear();
+    failing.clear();
+    (createVideoPlayer as jest.Mock).mockImplementation((uri: string) => {
+      probed.push(uri);
+      const listeners: Record<string, ((p: unknown) => void)[]> = {};
+      return {
+        muted: false,
+        duration: 0,
+        addListener: (event: string, fn: (p: unknown) => void) => {
+          (listeners[event] ??= []).push(fn);
+          queueMicrotask(() => {
+            if (event === 'sourceLoad' && lengths.has(uri)) fn({ duration: lengths.get(uri) });
+            if (event === 'statusChange' && failing.has(uri)) fn({ status: 'error' });
+          });
+          return { remove: () => { listeners[event] = listeners[event].filter((l) => l !== fn); } };
+        },
+        release: released,
+      };
+    });
+    store = makeStore();
+    setLibrarySink(store as unknown as LibrarySink);
+  });
+
+  afterEach(() => {
+    setLibrarySink(null);
+  });
+
+  const scan = () => new FileScanner().scanAllSources([{ uri: ROOT, contentType: 'personal' } as IMediaSource]);
+
+  it('records the length of scanned videos from the sourceLoad event and releases the players', async () => {
+    mockFs.dirs.set(ROOT, [child('a.mp4'), child('b.mp4'), child('c.mp4')]);
+    lengths.set(child('a.mp4'), 61.5);
+    lengths.set(child('b.mp4'), 3600);
+    failing.add(child('c.mp4'));
+
+    await scan();
+
+    const durations = store.getState().libraryReducer.fileDurations;
+    expect(Object.values(durations).sort((x, y) => x - y)).toEqual([61.5, 3600]);
+    expect(Object.keys(durations).every((k) => k.endsWith('a.mp4') || k.endsWith('b.mp4'))).toBe(true);
+    expect(released).toHaveBeenCalledTimes(3);
+  });
+
+  it('skips files whose length is already known', async () => {
+    mockFs.dirs.set(ROOT, [child('a.mp4'), child('b.mp4')]);
+    lengths.set(child('a.mp4'), 10);
+    lengths.set(child('b.mp4'), 20);
+    await scan();
+    expect(probed).toHaveLength(2);
+
+    probed.length = 0;
+    await scan();
+    expect(probed).toEqual([]);
   });
 });
