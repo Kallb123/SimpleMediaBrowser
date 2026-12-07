@@ -79,7 +79,7 @@ describe('pickPersistedLibrary', () => {
       scanProgress: { phase: 'scanning' },
       scanList: ['x'],
     });
-    expect(Object.keys(picked).sort()).toEqual(['audiobooks', 'listenProgress', 'mediaLibrary', 'mediaOverrides', 'movies', 'personal', 'personalFolderPosters', 'thumbnails', 'watchProgress', 'watched']);
+    expect(Object.keys(picked).sort()).toEqual(['audiobooks', 'listenProgress', 'mediaLibrary', 'mediaOverrides', 'movies', 'personal', 'personalFolderPosters', 'thumbnails', 'watchProgress', 'watched', 'fileDurations'].sort());
   });
 
   it('defaults missing fields to empty', () => {
@@ -180,7 +180,7 @@ describe('LibraryStore', () => {
       expect(batch.version).toBe(String(LIBRARY_STORE_VERSION));
       expect(batch.clearShows).toBe(true);
       expect(names(batch)).toEqual(Object.keys(lib.mediaLibrary));
-      expect(batch.putKv.map(k => k.key).sort()).toEqual(['audiobooks', 'listenProgress', 'mediaOverrides', 'movies', 'personal', 'personalFolderPosters', 'thumbnails', 'watchProgress', 'watched']);
+      expect(batch.putKv.map(k => k.key).sort()).toEqual(['audiobooks', 'listenProgress', 'mediaOverrides', 'movies', 'personal', 'personalFolderPosters', 'thumbnails', 'watchProgress', 'watched', 'fileDurations'].sort());
     });
 
     it('writeAll replaces previous contents', async () => {
@@ -279,6 +279,30 @@ describe('LibraryStore', () => {
       expect(db.batches).toHaveLength(1);
       expect(db.batches[0].putKv.map(k => k.key)).toEqual(['watchProgress']);
       expect(db.kv.get('watchProgress')).toBe('{}');
+      stop();
+    });
+
+    it('loads a store written before file durations as having none, and adds the row on the next save', async () => {
+      await new LibraryStore(db).writeAll(makeLibrary());
+      db.kv.delete('fileDurations');
+
+      const store = new LibraryStore(db);
+      const loaded = (await store.load())!;
+      expect(loaded.fileDurations).toEqual({});
+      const stop = store.startAutoSave(makeSource(loaded), appState);
+      db.clearBatches();
+      await store.flush();
+      expect(db.batches[0].putKv.map(k => k.key)).toEqual(['fileDurations']);
+      stop();
+    });
+
+    it('writes only the fileDurations row when a length is recorded', async () => {
+      const { store, source, lib, stop } = await started();
+      source.set({ ...lib, fileDurations: { ...lib.fileDurations, 'm/b.mkv': 1200 } });
+      await store.flush();
+      expect(db.batches).toHaveLength(1);
+      expect(db.batches[0].putKv.map(k => k.key)).toEqual(['fileDurations']);
+      expect(JSON.parse(db.kv.get('fileDurations')!)).toEqual({ 'm/a.mkv': 5400, 'm/b.mkv': 1200 });
       stop();
     });
 

@@ -3,7 +3,7 @@ import type { VideoPlayerEvents } from 'expo-video';
 import { librarySink } from '@/scripts/librarySink';
 import { logger } from '@/scripts/Logger';
 import { isWatchedPosition } from '@/scripts/videoProgress';
-import { clearWatchProgress, markWatched, setWatchProgress } from '@/store/libraryReducer';
+import { clearWatchProgress, markWatched, setFileDurations, setWatchProgress } from '@/store/libraryReducer';
 
 const TAG = 'VideoProgressTracker';
 
@@ -41,6 +41,8 @@ export class VideoProgressTracker {
     private progressMayExist = true;
     /** The video played to its end and has not been moved back since: its position no longer means anything. */
     private ended = false;
+    /** The last length written to `fileDurations`, so it is dispatched once rather than on every tick. */
+    private recordedDuration = 0;
 
     constructor(
         private readonly player: TrackedVideoPlayer,
@@ -120,8 +122,13 @@ export class VideoProgressTracker {
     }
 
     private duration(): number {
-        const duration = this.safeRead(() => this.player.duration);
-        return Number.isFinite(duration) && duration > 0 ? duration : 0;
+        const raw = this.safeRead(() => this.player.duration);
+        const duration = Number.isFinite(raw) && raw > 0 ? raw : 0;
+        if (duration > 0 && duration !== this.recordedDuration) {
+            this.recordedDuration = duration;
+            librarySink.dispatch(setFileDurations({ [this.parsedPath]: duration }));
+        }
+        return duration;
     }
 
     private readPosition(): number {

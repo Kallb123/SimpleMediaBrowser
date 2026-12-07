@@ -81,7 +81,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.7)',
   },
   // Bottom-left is free: the selection check is top-left, the edit pencil top-right, the
-  // folder count bottom-right, and an audiobook part number is centred.
+  // folder count and file length bottom-right, and an audiobook part number is centred.
   posterPosition: {
     position: 'absolute',
     bottom: 4,

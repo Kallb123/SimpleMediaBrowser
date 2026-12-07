@@ -1,6 +1,6 @@
 import { AppState } from 'react-native';
 import { configureStore } from '@reduxjs/toolkit';
-import libraryReducer, { clearWatchProgress, markWatched, setWatchProgress } from '@/store/libraryReducer';
+import libraryReducer, { clearWatchProgress, markWatched, setFileDurations, setWatchProgress } from '@/store/libraryReducer';
 import scanReducer from '@/store/scanReducer';
 import settingsReducer from '@/store/settingsReducer';
 import { setLibrarySink } from '@/scripts/librarySink';
@@ -96,6 +96,29 @@ describe('VideoProgressTracker', () => {
   afterEach(() => {
     setLibrarySink(null);
     jest.restoreAllMocks();
+  });
+
+  describe('file duration', () => {
+    it('records the length once it is known, only when it changes, and keeps it once watched', () => {
+      player.duration = 0;
+      track();
+      player.tick(1);
+      expect(count(setFileDurations)).toBe(0);
+
+      player.duration = DURATION;
+      player.tick(2);
+      player.tick(3);
+      expect(count(setFileDurations)).toBe(1);
+      expect(lib().fileDurations).toEqual({ [KEY]: DURATION });
+
+      player.duration = DURATION + 1;
+      player.tick(4);
+      expect(count(setFileDurations)).toBe(2);
+
+      player.tick(DURATION);
+      expect(lib().watched[KEY]).toBeDefined();
+      expect(lib().fileDurations).toEqual({ [KEY]: DURATION + 1 });
+    });
   });
 
   describe('progress saving', () => {
