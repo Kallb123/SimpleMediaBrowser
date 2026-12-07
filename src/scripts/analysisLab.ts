@@ -401,6 +401,36 @@ export function gainToVolume(gainDb: number): number {
     return Math.min(1, Math.max(0, Math.pow(10, gainDb / 20)));
 }
 
+/** Below this many measured items, `auto` uses the fixed standard target instead of P10 (plan §7.2). */
+export const AUTO_TARGET_MIN_ITEMS = 8;
+/** EBU R128 programme loudness, the `standard` target and the fallback for small libraries. */
+export const STANDARD_TARGET_LUFS = -23;
+
+export interface AutoTarget {
+    targetLufs: number;
+    /** How it was chosen: P10 of the measurements, the floor (P10 was below it), or the standard fallback. */
+    basis: 'p10' | 'floor' | 'standard';
+    /** P10 of the measurements; null when there were none. */
+    p10: number | null;
+    /** Finite measurements it was computed from. */
+    count: number;
+}
+
+/**
+ * The plan's `auto` target (§7.2): `max(P10, floorLufs)` over one group's measurements (video or
+ * audiobooks), or the standard −23 LUFS when fewer than AUTO_TARGET_MIN_ITEMS are measured.
+ */
+export function autoTarget(measurements: readonly (number | null | undefined)[], floorLufs: number): AutoTarget {
+    const count = finiteSorted(measurements).length;
+    const p10 = percentile(measurements, 10);
+    if (count < AUTO_TARGET_MIN_ITEMS || p10 === null) {
+        return { targetLufs: STANDARD_TARGET_LUFS, basis: 'standard', p10, count };
+    }
+    return p10 >= floorLufs
+        ? { targetLufs: p10, basis: 'p10', p10, count }
+        : { targetLufs: floorLufs, basis: 'floor', p10, count };
+}
+
 /** Volume that brings an item measured at `measuredLufs` down to `floorLufs`; 1 when it is already quieter. */
 export function floorVolume(measuredLufs: number, floorLufs: number): number {
     if (!Number.isFinite(measuredLufs) || !Number.isFinite(floorLufs)) return 1;

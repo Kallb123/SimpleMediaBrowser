@@ -35,6 +35,9 @@ import {
     defaultAudioTrack,
     defaultVideoTrack,
     floorVolume,
+    autoTarget,
+    AUTO_TARGET_MIN_ITEMS,
+    type AutoTarget,
     parseReference,
     predictOutcome,
     predictedFor,
@@ -70,7 +73,7 @@ interface Stages {
     truePeak: boolean;
     player: boolean;
 }
-type VolumeChoice = '1' | '0.5' | 'floor';
+type VolumeChoice = '1' | '0.5' | 'floor' | 'auto';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -89,6 +92,29 @@ function kindOfName(name: string): MediaKind | null {
     const ext = name.substring(dot + 1).toLowerCase();
     if (VIDEO_EXTS.includes(ext)) return 'video';
     if (AUDIO_EXTS.includes(ext)) return 'audio';
+    return null;
+}
+
+/** The ebur128 measurement the volume test uses for a file (full if run, else sampled), or null. */
+function measuredLufs(r: LabFileResult): number | null {
+    const e = r.loudness.ebur128Full ?? r.loudness.ebur128Sampled;
+    return e?.ok ? e.integratedLufs : null;
+}
+
+function floorFor(kind: MediaKind): number {
+    return kind === 'audio' ? FLOOR_AUDIOBOOK_LUFS : FLOOR_VIDEO_LUFS;
+}
+
+/** The plan's auto target for one kind, from every file of that kind measured in this run. */
+function autoTargetFor(results: readonly LabFileResult[], kind: MediaKind): AutoTarget {
+    const values = results.filter(r => kindOfName(r.filename) === kind).map(measuredLufs);
+    return autoTarget(values, floorFor(kind));
+}
+
+/** The target LUFS a volume preset aims for, or null for a fixed volume. */
+function presetTarget(choice: VolumeChoice, results: readonly LabFileResult[], kind: MediaKind): number | null {
+    if (choice === 'floor') return floorFor(kind);
+    if (choice === 'auto') return autoTargetFor(results, kind).targetLufs;
     return null;
 }
 
@@ -486,18 +512,22 @@ export default function AnalysisLabScreen() {
         const target = results[vtIndex];
         if (!target) return;
         const kind: MediaKind = kindOfName(target.filename) ?? 'video';
-        const ebur = target.loudness.ebur128Full ?? target.loudness.ebur128Sampled;
-        const measured = ebur?.ok ? ebur.integratedLufs : null;
-        const floor = kind === 'video' ? FLOOR_VIDEO_LUFS : FLOOR_AUDIOBOOK_LUFS;
-        let volume = vtChoice === 'floor' ? (measured !== null ? floorVolume(measured, floor) : 1) : Number(vtChoice);
+        const measured = measuredLufs(target);
+        const targetLufs = presetTarget(vtChoice, results, kind);
+        let volume = targetLufs !== null ? (measured !== null ? floorVolume(measured, targetLufs) : 1) : Number(vtChoice);
         volume = Math.min(1, Math.max(0, volume));
-        const log: VolumeTestLog = { filename: target.filename, kind, requestedVolume: volume, startedAt: new Date().toISOString(), samples: [], notes: [] };
+        const notes: string[] = [];
+        if (vtChoice === 'auto') {
+            const t = autoTargetFor(results, kind);
+            notes.push(`auto target ${t.targetLufs.toFixed(2)} LUFS (${t.basis}, P10 ${t.p10 === null ? 'n/a' : t.p10.toFixed(2)}, ${t.count} measured)`);
+        }
+        const log: VolumeTestLog = { filename: target.filename, kind, requestedVolume: volume, startedAt: new Date().toISOString(), samples: [], notes };
         vtLogRef.current = log;
         vtKindRef.current = kind;
         vtStartRef.current = Date.now();
         setVtLog({ ...log });
         setVtActive(true);
-        logger.log(TAG, `Volume test: ${target.filename} (${kind}) at volume ${volume.toFixed(3)}`);
+        logger.log(TAG, `Volume test: ${target.filename} (${kind}) at volume ${volume.toFixed(3)}${notes.length ? ` · ${notes.join(' · ')}` : ''}`);
         try {
             if (kind === 'video') {
                 await volumePlayer.replaceAsync({ uri: target.uri });
@@ -593,10 +623,7 @@ export default function AnalysisLabScreen() {
 
     const ffmpegOk = !!device?.ffmpegAvailable;
     const setStage = (key: keyof Stages) => (v: boolean) => setStages(prev => ({ ...prev, [key]: v }));
-    const measuredFor = (r: LabFileResult) => {
-        const e = r.loudness.ebur128Full ?? r.loudness.ebur128Sampled;
-        return e?.ok ? e.integratedLufs : null;
-    };
+    const measuredFor = measuredLufs;
 
     return (
         <ThemedView style={styles.screen}>
@@ -757,13 +784,15 @@ export default function AnalysisLabScreen() {
                         {vtIndex !== null && results[vtIndex] ? `File: ${results[vtIndex].filename}` : 'Pick a file with "Use in volume test" above.'}
                     </ThemedText>
                     <View style={styles.row}>
-                        {(['1', '0.5', 'floor'] as const).map(c => {
+                        {(['1', '0.5', 'floor', 'auto'] as const).map(c => {
                             const target = vtIndex !== null ? results[vtIndex] : undefined;
                             const measured = target ? measuredFor(target) : null;
                             const kind = target ? kindOfName(target.filename) : null;
-                            const label = c === 'floor'
-                                ? `Floor${measured !== null && kind ? ` (${fmtNum(floorVolume(measured, kind === 'audio' ? FLOOR_AUDIOBOOK_LUFS : FLOOR_VIDEO_LUFS), 3)})` : ' (needs ebur128)'}`
-                                : c;
+                            const aim = kind ? presetTarget(c, results, kind) : null;
+                            const name = c === 'floor' ? 'Floor' : c === 'auto' ? 'Auto' : c;
+                            const label = c === 'floor' || c === 'auto'
+                                ? `${name}${measured !== null && aim !== null ? ` (${fmtNum(floorVolume(measured, aim), 3)})` : ' (needs ebur128)'}`
+                                : name;
                             return (
                                 <TouchableOpacity
                                     key={c}
@@ -783,14 +812,25 @@ export default function AnalysisLabScreen() {
                         const target = vtIndex !== null ? results[vtIndex] : undefined;
                         const measured = target ? measuredFor(target) : null;
                         const kind = target ? kindOfName(target.filename) : null;
-                        if (vtChoice !== 'floor' || measured === null || !kind) return null;
-                        const floor = kind === 'audio' ? FLOOR_AUDIOBOOK_LUFS : FLOOR_VIDEO_LUFS;
-                        const gainDb = floor - measured;
+                        if ((vtChoice !== 'floor' && vtChoice !== 'auto') || measured === null || !kind) return null;
+                        const aim = presetTarget(vtChoice, results, kind);
+                        if (aim === null) return null;
+                        let what = `the ${aim} LUFS floor`;
+                        if (vtChoice === 'auto') {
+                            const t = autoTargetFor(results, kind);
+                            const basis = t.basis === 'p10'
+                                ? `P10 of ${t.count} measured ${kind} files`
+                                : t.basis === 'floor'
+                                    ? `the floor; P10 ${fmtNum(t.p10, 1)} is below it`
+                                    : `the standard target; only ${t.count} measured, auto needs ${AUTO_TARGET_MIN_ITEMS}`;
+                            what = `the auto target ${fmtNum(aim, 1)} LUFS (${basis})`;
+                        }
+                        const gainDb = aim - measured;
                         return (
                             <ThemedText style={styles.small}>
                                 {gainDb > 0
-                                    ? `Measured ${fmtNum(measured, 1)} LUFS is ${fmtNum(gainDb, 1)} dB below the ${floor} LUFS floor. Volume can't go above 1.0, so this file stays ${fmtNum(gainDb, 1)} dB quieter than files turned down to the floor.`
-                                    : `Measured ${fmtNum(measured, 1)} LUFS → ${fmtNum(gainDb, 1)} dB to reach the ${floor} LUFS floor.`}
+                                    ? `Measured ${fmtNum(measured, 1)} LUFS is ${fmtNum(gainDb, 1)} dB below ${what}. Volume can't go above 1.0, so this file stays ${fmtNum(gainDb, 1)} dB quieter than files turned down to it.`
+                                    : `Measured ${fmtNum(measured, 1)} LUFS → ${fmtNum(gainDb, 1)} dB to reach ${what}.`}
                             </ThemedText>
                         );
                     })()}

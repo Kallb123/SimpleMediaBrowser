@@ -114,6 +114,11 @@ For one video and one audiobook file:
   audible. Levelling them by turning down only would need a target at or below −32 LUFS, so the
   real question for Q5 is whether −32 (or the library's P10) is loud enough at full device
   volume on the Fire HD, or whether boost (plan M8) is needed.
+- **Auto target:** the **Auto** preset plays at the plan's `auto` target (§7.2): `max(P10, floor)`
+  over every file of the same kind measured in this run, or −23 LUFS with fewer than 8
+  measured. That is what normalisation would actually do; **Floor** stays as the fixed −26 / −20
+  for the floor question. Run the lab over the whole library (or a large, representative part)
+  first, so P10 means something.
 
 Play-next can't be tested before M7 (the real player sets the volume in its setup callback, and
 play-next remounts the screen), so it is not part of M0.

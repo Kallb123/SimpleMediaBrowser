@@ -7,6 +7,9 @@ import type {
     TrackSupport,
 } from '@modules/zibo-media-analysis';
 import {
+    AUTO_TARGET_MIN_ITEMS,
+    autoTarget,
+    STANDARD_TARGET_LUFS,
     FLOOR_AUDIOBOOK_LUFS,
     FLOOR_VIDEO_LUFS,
     FULL_TOLERANCE_LU,
@@ -636,5 +639,36 @@ describe('reportToCsv', () => {
         expect(reportToCsv(report([])).trimEnd().split('\r\n')).toHaveLength(1);
         const f = file({ probe: probe([A(0, 0)], { durationSeconds: Infinity }), loudness: { ebur128Full: lufs(-Infinity as unknown as number) } });
         expect(() => reportToCsv(report([f]))).not.toThrow();
+    });
+});
+
+// ─── autoTarget ──────────────────────────────────────────────────────────────
+
+describe('autoTarget', () => {
+    // The first Pixel 6 run: eight items near -23 LUFS and one at -32.
+    const pixelRun = [-23.48, -23.25, -32.03, -23.32, -22.97, -23.31, -23.32, -23.31, -23.32];
+
+    it('is P10 when that is above the floor', () => {
+        const t = autoTarget(pixelRun, FLOOR_VIDEO_LUFS);
+        expect(t.basis).toBe('p10');
+        expect(t.count).toBe(9);
+        expect(t.targetLufs).toBeCloseTo(-25.19, 2);
+        expect(t.p10).toBe(t.targetLufs);
+    });
+
+    it('is the floor when P10 is below it', () => {
+        const quiet = [-35, -34, -33, -32, -31, -30, -29, -28, -27, -26];
+        const t = autoTarget(quiet, FLOOR_VIDEO_LUFS);
+        expect(t.basis).toBe('floor');
+        expect(t.targetLufs).toBe(FLOOR_VIDEO_LUFS);
+        expect(t.p10).toBeCloseTo(-34.1, 5);
+    });
+
+    it('falls back to the standard target below the minimum sample', () => {
+        const t = autoTarget([-30, -20, null, undefined, NaN, -Infinity], FLOOR_VIDEO_LUFS);
+        expect(t).toMatchObject({ basis: 'standard', targetLufs: STANDARD_TARGET_LUFS, count: 2 });
+        expect(autoTarget([], FLOOR_AUDIOBOOK_LUFS)).toMatchObject({ basis: 'standard', p10: null, count: 0 });
+        expect(autoTarget(pixelRun.slice(0, AUTO_TARGET_MIN_ITEMS - 1), FLOOR_VIDEO_LUFS).basis).toBe('standard');
+        expect(autoTarget(pixelRun.slice(0, AUTO_TARGET_MIN_ITEMS), FLOOR_VIDEO_LUFS).basis).not.toBe('standard');
     });
 });
