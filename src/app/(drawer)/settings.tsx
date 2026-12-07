@@ -1408,6 +1408,13 @@ export default function SettingsPrompt() {
             <ActionRow destructive title="🖼 Clear TVDB poster cache" description="Deletes all TheTVDB-sourced posters and episode thumbnails." onPress={clearTvdbCache} />
             <ActionRow destructive title="📂 Clear scanned data" description="Removes all scanned TV and movie data from memory." onPress={clearScannedData} />
             <ActionRow destructive title="🔄 Clear all overrides" description="Removes all custom overrides such as sort titles, display titles, poster selections, and TMDB rematch results." onPress={clearAllOverridesAction} />
+
+            <GroupHeading>Developer</GroupHeading>
+            <ActionRow
+              title="🧪 Library analysis lab"
+              description="Feasibility spike for playback checks and loudness measurement (docs/library-analysis-m0.md). Reads the files you pick; changes nothing."
+              onPress={() => router.push('/analysislab')}
+            />
           </>
         );
     }
