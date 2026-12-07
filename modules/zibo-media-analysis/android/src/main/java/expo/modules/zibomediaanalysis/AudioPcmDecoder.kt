@@ -51,6 +51,14 @@ internal class AudioPcmDecoder private constructor(
   var deliveredFrames: Long = 0
     private set
 
+  /**
+   * Encoded samples the extractor gave the most recent [decode] call. Zero means the extractor
+   * reported end of input straight away: `MediaExtractorCompat` turns read errors into end of
+   * input (logged under its own tag), so this is how a dead data source shows up.
+   */
+  var samplesRead: Int = 0
+    private set
+
   private var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
   private var decodedBefore = false
   private var floatBuf = FloatArray(0)
@@ -64,6 +72,7 @@ internal class AudioPcmDecoder private constructor(
    */
   fun decode(startUs: Long, maxSeconds: Double, wallCapMs: Long, sink: PcmSink): Long {
     deliveredFrames = 0
+    samplesRead = 0
     if (decodedBefore) codec.flush()
     decodedBefore = true
     extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
@@ -94,6 +103,7 @@ internal class AudioPcmDecoder private constructor(
             inputDone = true
           } else {
             codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
+            samplesRead++
             extractor.advance()
           }
           lastProgress = now

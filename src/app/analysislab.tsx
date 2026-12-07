@@ -138,34 +138,71 @@ function listMediaFiles(dir: Directory): LabInputFile[] {
 }
 
 /** Waits for expo-video to load a source (or fail, or time out) and records what it reports. */
+/** How long the cross-check plays a loaded file (muted) to see that playback really starts. */
+const PLAY_CHECK_MS = 6000;
+/** Playback counts as started once the position has moved this far past where it began. */
+const PLAY_ADVANCE_S = 0.5;
+
+/**
+ * Loads `uri` into the muted cross-check player and reports what expo-video saw. A file can load
+ * (its tracks are listed) and still fail once the decoders start, so after the load it also plays
+ * for up to PLAY_CHECK_MS and records whether the position advanced or the player errored.
+ */
 async function observePlayer(player: VideoPlayer, uri: string): Promise<PlayerObservation> {
     const empty = { videoTracks: [], audioTrackCount: 0, subtitleTrackCount: 0 };
     let obs: PlayerObservation;
     try {
         obs = await new Promise<PlayerObservation>(resolve => {
             let done = false;
+            let loaded: PlayerObservation | null = null;
             let subs: { remove(): void }[] = [];
+            let poll: ReturnType<typeof setInterval> | undefined;
+            let playTimer: ReturnType<typeof setTimeout> | undefined;
+            let startPos = 0;
             const timer = setTimeout(() => finish({ loaded: false, timedOut: true, error: 'timed out', ...empty }), PLAYER_TIMEOUT_MS);
             function finish(o: PlayerObservation) {
                 if (done) return;
                 done = true;
                 clearTimeout(timer);
-                subs.forEach(s => s.remove());
+                if (playTimer) clearTimeout(playTimer);
+                if (poll) clearInterval(poll);
+                subs.forEach(sub => sub.remove());
                 resolve(o);
             }
             subs = [
-                player.addListener('sourceLoad', e => finish({
-                    loaded: true,
-                    videoTracks: e.availableVideoTracks.map(t => ({ mimeType: t.mimeType ?? undefined, isSupported: t.isSupported })),
-                    audioTrackCount: e.availableAudioTracks.length,
-                    subtitleTrackCount: e.availableSubtitleTracks.length,
-                    durationSeconds: Number.isFinite(e.duration) ? e.duration : undefined,
-                })),
+                player.addListener('sourceLoad', e => {
+                    if (done || loaded) return;
+                    clearTimeout(timer);
+                    loaded = {
+                        loaded: true,
+                        videoTracks: e.availableVideoTracks.map(t => ({ mimeType: t.mimeType ?? undefined, isSupported: t.isSupported })),
+                        audioTrackCount: e.availableAudioTracks.length,
+                        subtitleTrackCount: e.availableSubtitleTracks.length,
+                        durationSeconds: Number.isFinite(e.duration) ? e.duration : undefined,
+                    };
+                    const current = loaded;
+                    try {
+                        startPos = player.currentTime;
+                        player.play();
+                    } catch (err) {
+                        finish({ ...current, played: false, playbackError: errMsg(err) });
+                        return;
+                    }
+                    poll = setInterval(() => {
+                        try {
+                            if (player.currentTime - startPos >= PLAY_ADVANCE_S) finish({ ...current, played: true });
+                        } catch { /* player released: the timer below settles it */ }
+                    }, 250);
+                    playTimer = setTimeout(() => finish({ ...current, played: false }), PLAY_CHECK_MS);
+                }),
                 player.addListener('statusChange', e => {
-                    if (e.status === 'error') finish({ loaded: false, error: e.error?.message ?? 'player error', ...empty });
+                    if (e.status !== 'error') return;
+                    const message = e.error?.message ?? 'player error';
+                    if (loaded) finish({ ...loaded, played: false, playbackError: message });
+                    else finish({ loaded: false, error: message, ...empty });
                 }),
             ];
-            player.replaceAsync({ uri }).catch(e => finish({ loaded: false, error: errMsg(e), ...empty }));
+            player.replaceAsync({ uri }).catch(err => finish({ loaded: false, error: errMsg(err), ...empty }));
         });
     } finally {
         try {
@@ -674,6 +711,14 @@ export default function AnalysisLabScreen() {
                                     r.decodeTest?.video ? `dec V ${r.decodeTest.video.ok ? `${fmtNum(r.decodeTest.video.realtimeFactor)}×` : 'FAIL'}` : null,
                                 ].filter(Boolean).join(' · ')}
                             </ThemedText>
+                            {[r.decodeTest?.audio, r.decodeTest?.video].some(d => d && !d.ok && d.errorMessage) ? (
+                                <ThemedText style={styles.small}>
+                                    {[
+                                        r.decodeTest?.audio && !r.decodeTest.audio.ok ? `audio decode: ${r.decodeTest.audio.errorMessage ?? 'failed'}` : null,
+                                        r.decodeTest?.video && !r.decodeTest.video.ok ? `video decode: ${r.decodeTest.video.errorMessage ?? 'failed'}` : null,
+                                    ].filter(Boolean).join('\n')}
+                                </ThemedText>
+                            ) : null}
                             {METER_SLOTS.map(slot => {
                                 const m = r.loudness[slot];
                                 if (!m) return null;
@@ -690,7 +735,7 @@ export default function AnalysisLabScreen() {
                             {ref ? <ThemedText style={styles.small}>{`reference: full ${fmtNum(ref.integratedLufs, 2)} · sampled ${fmtNum(ref.sampledIntegratedLufs, 2)} LUFS`}</ThemedText> : null}
                             {r.player ? (
                                 <ThemedText style={styles.small}>
-                                    {`player: ${r.player.loaded ? `loaded, ${r.player.videoTracks.length}V ${r.player.audioTrackCount}A ${r.player.subtitleTrackCount}S` : `FAILED ${r.player.error ?? ''}`}`}
+                                    {`player: ${r.player.loaded ? `loaded, ${r.player.videoTracks.length}V ${r.player.audioTrackCount}A ${r.player.subtitleTrackCount}S${r.player.playbackError ? ` · playback FAILED ${r.player.playbackError}` : r.player.played === false ? ' · did not start playing' : r.player.played ? ' · played' : ''}` : `FAILED ${r.player.error ?? ''}`}`}
                                 </ThemedText>
                             ) : null}
                             {playerMm.map((m, k) => <ThemedText key={`p${k}`} style={[styles.small, { color: errorColor }]}>{`≠ player: ${m}`}</ThemedText>)}

@@ -234,6 +234,14 @@ export interface PlayerObservation {
     audioTrackCount: number;
     subtitleTrackCount: number;
     durationSeconds?: number;
+    /**
+     * After loading, the cross-check plays the file muted for a moment: a file can load (tracks
+     * listed) and still fail once the decoders start. True once playback advanced, false when it
+     * didn't within the wait; undefined when not tried (load failed, or an older report).
+     */
+    played?: boolean;
+    /** The player's error once playback started, if any. */
+    playbackError?: string;
 }
 
 export const DURATION_TOLERANCE_S = 2;
@@ -252,6 +260,12 @@ export function comparePlayer(
         out.push(`probe could not open the file (${probe.error ?? 'no tracks'}) but the player loaded it`);
     }
     if (!probeOpens || !obs.loaded) return out;
+
+    if (obs.playbackError) {
+        out.push(`player loaded the file but playback failed (${obs.playbackError})`);
+    } else if (obs.played === false) {
+        out.push('player loaded the file but playback did not start');
+    }
 
     const video = tracksOf(probe, 'video');
     const audio = tracksOf(probe, 'audio');
@@ -764,7 +778,7 @@ export function reportToCsv(report: LabReport, reference?: DesktopReference | nu
     const header = [
         'folder', 'filename', 'container', 'duration_s', 'video_codecs', 'audio_codecs', 'subtitle_formats', 'probe_ms',
         'predicted_issues', 'player_mismatches', 'manual',
-        'decode_audio_ok', 'decode_audio_rtf', 'decode_video_ok', 'decode_video_rtf',
+        'decode_audio_ok', 'decode_audio_rtf', 'decode_audio_error', 'decode_video_ok', 'decode_video_rtf', 'decode_video_error',
     ];
     for (const slot of METER_SLOTS) header.push(`${slot}_lufs`, `${slot}_rtf`);
     header.push('ref_full_lufs', 'ref_sampled_lufs');
@@ -790,8 +804,10 @@ export function reportToCsv(report: LabReport, reference?: DesktopReference | nu
             f.manual,
             f.decodeTest?.audio ? f.decodeTest.audio.ok && !f.decodeTest.audio.allZero : '',
             fmt(f.decodeTest?.audio?.realtimeFactor, 1),
+            f.decodeTest?.audio?.errorMessage ?? (f.decodeTest?.audio?.allZero ? 'all samples zero' : ''),
             f.decodeTest?.video ? f.decodeTest.video.ok : '',
             fmt(f.decodeTest?.video?.realtimeFactor, 1),
+            f.decodeTest?.video?.errorMessage ?? '',
         ];
         for (const slot of METER_SLOTS) {
             const r = f.loudness[slot];

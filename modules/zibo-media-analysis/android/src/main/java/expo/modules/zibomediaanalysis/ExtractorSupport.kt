@@ -17,11 +17,20 @@ import androidx.media3.exoplayer.MediaExtractorCompat
  */
 internal object ExtractorSupport {
 
-  /** Opens [uri] (content://, file:// or a plain path). The caller must `release()` the result. */
+  /**
+   * Opens [uri] (content://, file:// or a plain path). The caller must `release()` the result.
+   *
+   * Deliberately `setDataSource(Uri, offset)`, which reads through the constructor's
+   * `DefaultDataSource` (`ContentDataSource` for content://), the same data source ExoPlayer uses.
+   * Do NOT use `setDataSource(Context, Uri, headers)`: for a content:// URI it opens an
+   * AssetFileDescriptor in a try-with-resources and closes it as soon as the headers are parsed,
+   * so every later sample read fails with a bad descriptor, which `MediaExtractorCompat` swallows
+   * as "end of input". The M0 run on a Pixel 6 decoded zero samples from every file because of it.
+   */
   fun open(context: Context, uri: String): MediaExtractorCompat {
     val extractor = MediaExtractorCompat(context)
     try {
-      extractor.setDataSource(context, Uri.parse(uri), null)
+      extractor.setDataSource(Uri.parse(uri), 0L)
     } catch (e: Throwable) {
       extractor.release()
       throw e

@@ -56,7 +56,8 @@ share). Copy the **same** files into each folder so probe times are comparable. 
 | 10 | MP3 audiobook part, M4B audiobook | Audiobook path |
 | 11 | A long film (≥ 2 h) and a 10 h M4B | Full-mode cost on weak hardware |
 | 12 | EBU R128 test tones (EBU Tech 3341 set, e.g. `seq-3341-1-16bit.wav` … `-7`) | Meter accuracy; expected −23.0 LUFS (±0.1) |
-| 13 | Anything you know fails in-app today | Ground truth for the error codes |
+| 13 | AVI, MPEG-4 Part 2 + MP3 | Loads in expo-video but fails once playback starts (seen on a Pixel 6) |
+| 14 | Anything you know fails in-app today | Ground truth for the error codes |
 
 ---
 
@@ -70,7 +71,7 @@ node scripts/analysis-reference.mjs /path/to/test-set --out reference.json
 
 Needs `ffmpeg` and `ffprobe` on the PATH. Copy `reference.json` to the device.
 
-### 3.2 On each device (the weakest target first: ideally a 32-bit Fire TV or cheap box; then a mid-range phone)
+### 3.2 On each device (the target first: the Amazon Fire HD tablet; then a faster phone for comparison)
 
 1. Open **Settings → Troubleshooting → Library analysis lab**. Note the device card (ABIs,
    64-bit process, HDR types, audio outputs and their encodings).
@@ -79,6 +80,8 @@ Needs `ffmpeg` and `ffprobe` on the PATH. Copy `reference.json` to the device.
    **ebur128 full** for the bake-off run, and the two **FFmpeg** stages on the FFmpeg build.
 4. **Run.** Full-mode stages on the long files take a while on a TV box: that time is itself a
    result.
+   The player cross-check loads each video muted and plays it for up to 6 s. A file that loads
+   but errors or never advances shows as a player mismatch.
 5. For each video, play it for real (in the normal app, or the lab's volume-test player) and set
    the card's **manual observation**: played fine / black screen / silent / no subtitles /
    failed to open / stutters / wrong colours. This is the ground truth for Q1.

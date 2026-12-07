@@ -322,6 +322,14 @@ describe('comparePlayer', () => {
         expect(comparePlayer(failedProbe, undefined, { ...good, loaded: false })).toEqual([]);
     });
 
+    it('loaded but failed or stalled once playback started', () => {
+        expect(comparePlayer(p, s, { ...good, played: true })).toEqual([]);
+        const failed = comparePlayer(p, s, { ...good, played: false, playbackError: 'Decoder init failed' });
+        expect(failed).toHaveLength(1);
+        expect(failed[0]).toMatch(/playback failed \(Decoder init failed\)/);
+        expect(comparePlayer(p, s, { ...good, played: false })[0]).toMatch(/did not start/);
+    });
+
     it('video isSupported disagreement', () => {
         const m = comparePlayer(p, support([verdict(0, false), verdict(1, true), verdict(2, true), verdict(3, true)]), good);
         expect(m).toHaveLength(1);

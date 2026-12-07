@@ -95,7 +95,11 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
       val m = streamResult(
         ok,
         decoder.decoderName,
-        if (ok) null else "Decoder produced no audio",
+        when {
+          ok -> null
+          decoder.samplesRead == 0 -> "Extractor returned no audio samples from ${startUs / 1_000_000} s (read error or end of file; see logcat MediaExtractorCompat)"
+          else -> "Decoder produced no audio from ${decoder.samplesRead} samples"
+        },
         decodedSeconds,
         start,
       )
