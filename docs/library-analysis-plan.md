@@ -219,6 +219,7 @@ All three live in the same Kotlin module.
 | **Licence** | None | MIT: attribution | LGPL-3.0: dynamic linking, attribution, offer of source. No `-gpl` variants |
 | **Reading `content://`** | `ContentResolver.openFileDescriptor` → extractor | Same | FFmpegKit's `saf:` protocol, a FFmpegKit patch rather than upstream. Confirm the fork kept it |
 | **Speed on weak hardware** | Device decoders, some JNI overhead per buffer | Same | Software decode. Unknown which wins. **M0 measures it** |
+| **Unlocks later** | Nothing beyond measurement | Same; true peak ready if boost (M8) needs a clip guard | Measuring files that only play externally. In theory the Media3 FFmpeg audio decoder could close the in-app codec gap (AC-3/DTS on phones), but `expo-video` doesn't let us plug in a renderer, so not without forking it |
 
 ### 4.3 Recommendation
 
@@ -275,6 +276,7 @@ status is the worst of its parts.
 | **Warning** | `sidecar-subtitles-ignored` | Subtitle files (`.srt`, `.ass`, …) sit next to the video, but the in-app player only shows embedded tracks | probe (scan listing) |
 | **Warning** | `may-stutter` | Decode test ran slower than ~1.2× the content frame rate, or the resolution/frame rate exceeds the decoder's advertised limits | check + decode test |
 | **Warning** | `hdr-unsupported` | HDR10/HLG/Dolby Vision content and this device/display can't present it, so colours will look washed out or wrong | check (display caps) |
+| **Info** | `subtitles-basic-styling` | The only subtitles are styled SSA/ASS. Media3 renders them with basic styling only (VLC uses libass), so fansub styling and positioning are lost | probe |
 | **Info** | `no-subtitles` | No subtitles of any kind. Most files are like this, so it is not a warning by default (open question 1) | probe |
 
 Audiobook parts only use `unreadable`, `unsupported-container`, `no-audio-decoder` and
@@ -285,7 +287,10 @@ Audiobook parts only use `unreadable`, `unsupported-container`, `no-audio-decode
 - **Badges** on tiles and rows: red for errors, amber for warnings. They respect the
   existing view types; no badge for info.
 - **Playback issues** list on the Library analysis settings page, grouped by severity
-  then section, each row opening the item. Counts in the category summary line.
+  then section, each row opening the item. Counts in the category summary line. A
+  per-codec breakdown (e.g. "212 files use AC-3, 31 use DTS") comes free from the stored
+  facts. It answers the earlier plan's open question about what share of a real library
+  needs codecs the in-app player can't decode.
 - **Item details / edit mode**: the issue list with a plain-language line each, e.g.
   "No audio: this device can't decode DTS. Try the external player."
 - **Play-time fast path**: for a known **error**, `videoplayer.tsx` and `player.tsx` skip
@@ -516,6 +521,11 @@ export interface ILoudnessEntry {
 - **Export/import** (`ImportExportService`): include probes and loudness (portable). Leave
   out playback checks, since they belong to the device that made them. On another device
   they are recomputed from the imported facts.
+- **`smb.json` sidecar** (optional, later): additive `loudness?: { lufs, peakDbfs, mode }`
+  on `SmbJsonMovieData` / the episode entries in `SmbJsonShowData` (`src/scripts/SmbTypes.ts`),
+  so measurements travel with the files. Purely additive, so `smbVersion` stays `1` and
+  older readers ignore it. Written in `ImportExportService.exportToFilesystem`, read in
+  `FileScanner`'s `smb.json` parse. Not needed for v1; export/import covers reinstalls.
 
 ---
 
@@ -584,8 +594,8 @@ to the external-player offer.
 ### M5 — Loudness measurement
 
 Add `measureLoudness` (option B: vendored `libebur128`, CMake, JNI; or C if M0 says so).
-Sampled/full modes, group probing. Validate against desktop `ffmpeg -af ebur128` (±0.3 LU
-full, ±1 LU sampled). The service gains the measurement stage, and when both parts are on
+Sampled/full modes, group probing. Validate against desktop `ffmpeg -af ebur128` on a
+reference set that includes the EBU R128 test tones (±0.3 LU full, ±1 LU sampled). The service gains the measurement stage, and when both parts are on
 it skips the separate audio decode test.
 
 ### M6 — Planner *(pure TS)*
@@ -626,6 +636,11 @@ audiobooks; the level holds through an interruption.
 | Media3 Transformer evaluation | Was for file rewriting |
 | Deadband as the "touch or don't touch" rule | Applying gain is free |
 | Separate film and TV targets | Contradicts "no volume change between programmes" |
+| Target "stickiness" rules (force −23 LUFS for anything written into files) | Only mattered for baked-in gain; nothing is written now |
+
+Still out of scope, as in the first version: **dynamic range compression / night mode**
+(loud explosions vs quiet dialogue *within* one item). That is a different problem and a
+different feature.
 
 ---
 
@@ -685,3 +700,10 @@ for every milestone.
 7. **Does `expo-video` pass AC-3/E-AC-3 through over HDMI by default?**
 8. **Is `lastModified` reliable for SAF entries** in the fingerprint? Falls back to size.
 9. **Group cohesion threshold** (1.5 LU) is a guess; check on a real multi-season library.
+10. **Multi-track files.** Loudness is measured on the track the player will pick (§6.3).
+    If the user switches to another language mid-play with the track picker, the gain may
+    be slightly off for that track. Measuring every audio track is possible later and
+    probably not worth it.
+11. **Subtitle timing offset** is something external-player users rely on, and the
+    in-app player doesn't offer it. Out of scope here, but the `subtitles-*` issues are a
+    natural place to point users at the external player when it matters.
