@@ -89,6 +89,7 @@ SimpleMediaBrowser/
     │   ├── MiniPlayer.tsx           # "Now playing" bar under the browse screens; tap opens the /player modal
     │   ├── Dropdown.tsx             # The app's one pick-one dropdown (Settings, Add folder, sidebar sort); follows its value
     │   ├── OptionSheet.tsx          # Small modal option list (player speed / sleep-timer pickers)
+    │   ├── ResumePrompt.tsx         # Big Resume / Start over modal shown when tapping a part-watched video
     │   ├── VideoTrackPicker.tsx     # Subtitle / audio track sheet over the in-app video player
     │   ├── ui/                      # PosterBox, ListItem, WatchedBadge, Listen/WatchProgressBar (+ ProgressStrip), MediaItem, DirectoryLink, FileLink, AddMediaSource
     │   ├── ThemedText.tsx, ThemedView.tsx, ThemedTextInput.tsx  # Theme-aware primitives used by real app screens
@@ -979,8 +980,9 @@ episode or Personal video in `MediaBrowserScreen` runs `playVideoInApp`:
 
 - **Flow.** It records `lastOpened`, looks up `watchProgress[parsedPath]` and, when
   `resumePosition` (`videoProgress.ts`) says there is something to resume (at least 10 s in,
-  not past the watched threshold), asks with a native `Alert` ("Resume from 23:41?", buttons
-  "Start over" / "Resume"; dismissing it does nothing). Taps on another video are ignored while
+  not past the watched threshold), shows the `ResumePrompt` modal (a big *Resume* button
+  with the time, "from 23:41", and a *Start over* button, side by side in landscape, plus a progress bar when the length is known;
+  tapping outside it or pressing back dismisses it and does nothing). Taps on another video are ignored while
   the prompt is up, so a double tap does not queue a second prompt. Otherwise it plays from 0 straight
   away. The `/videoplayer` screen is pushed with route params `{ parsedPath, startAt }`: the
   library key and the start in seconds. The `content://` URI is not a param, so it never goes
