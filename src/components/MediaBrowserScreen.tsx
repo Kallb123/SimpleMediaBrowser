@@ -18,8 +18,8 @@ import { FlashList } from '@shopify/flash-list';
 import { FileScanner } from '@/scripts/FileScanner';
 import { AudiobookPlayer } from '@/scripts/AudiobookPlayer';
 import { showDisplayLabel, episodeDisplayLabel, movieDisplayLabel } from '@/scripts/mediaLabels';
+import { ResumePrompt } from '@/components/ResumePrompt';
 import { resumePosition } from '@/scripts/videoProgress';
-import { formatClock } from '@/utils/formatClock';
 import { thumbnailCache } from '@/scripts/thumbnailCache';
 import { useThumbnailVersion } from '@/hooks/useThumbnailVersion';
 import { useGridImageHeight } from '@/hooks/useGridImageHeight';
@@ -859,38 +859,54 @@ export function MediaBrowserScreen({ mediaFilter, location }: MediaBrowserScreen
   }, []);
 
   const resumePromptOpen = useRef(false);
+  const [resumePrompt, setResumePrompt] = useState<{
+    item: DisplayItem & { kind: 'file' };
+    resumeAt: number;
+    duration: number;
+  } | null>(null);
+  // Kept apart from `resumePrompt` so the card keeps its content while it fades out.
+  const [resumePromptVisible, setResumePromptVisible] = useState(false);
+
+  /** Opens the in-app video player on a file, starting at `startAt` seconds. */
+  const pushVideoPlayer = useCallback((item: DisplayItem & { kind: 'file' }, startAt: number) => {
+    const { path, parsedPath, filename } = item.mediaObject;
+    resumePromptOpen.current = false;
+    logger.log('MediaBrowserScreen', `Playing video in-app: ${filename} (${path}) from ${Math.round(startAt)}s`);
+    router.push({ pathname: '/videoplayer', params: { parsedPath, startAt: String(startAt) } });
+  }, []);
+
+  const closeResumePrompt = useCallback(() => {
+    resumePromptOpen.current = false;
+    setResumePromptVisible(false);
+  }, []);
+
+  /** Resume / Start over: closes the prompt and plays. A second tap while it fades out is ignored. */
+  const chooseResumeStart = useCallback((resume: boolean) => {
+    if (!resumePromptOpen.current || !resumePrompt) return;
+    closeResumePrompt();
+    pushVideoPlayer(resumePrompt.item, resume ? resumePrompt.resumeAt : 0);
+  }, [resumePrompt, closeResumePrompt, pushVideoPlayer]);
 
   /**
    * Plays a movie, episode or Personal video in the in-app video player and opens it. Unlike the external hand-off
    * nothing is ticked here: the player marks it watched once it gets near the end. With a saved resume
-   * point it asks first whether to continue from there. It also records the file as last opened.
+   * point it asks first (ResumePrompt) whether to continue from there. It also records the file as last opened.
    */
   const playVideoInApp = useCallback((item: DisplayItem & { kind: 'file' }) => {
-    // A second tap while the resume prompt is up would queue a second prompt behind it.
+    // A second tap while the resume prompt is up (or about to render) would queue a second prompt.
     if (resumePromptOpen.current) return;
-    const { path, parsedPath, filename } = item.mediaObject;
+    const { parsedPath } = item.mediaObject;
     recordLastOpened(item);
-    const resumeAt = resumePosition(store.getState().libraryReducer.watchProgress[parsedPath]);
-    const play = (startAt: number) => {
-      resumePromptOpen.current = false;
-      logger.log('MediaBrowserScreen', `Playing video in-app: ${filename} (${path}) from ${Math.round(startAt)}s`);
-      router.push({ pathname: '/videoplayer', params: { parsedPath, startAt: String(startAt) } });
-    };
+    const progress = store.getState().libraryReducer.watchProgress[parsedPath];
+    const resumeAt = resumePosition(progress);
     if (resumeAt > 0) {
       resumePromptOpen.current = true;
-      Alert.alert(
-        item.label,
-        `Resume from ${formatClock(resumeAt)}?`,
-        [
-          { text: 'Start over', onPress: () => play(0) },
-          { text: 'Resume', onPress: () => play(resumeAt) },
-        ],
-        { cancelable: true, onDismiss: () => { resumePromptOpen.current = false; } },
-      );
+      setResumePrompt({ item, resumeAt, duration: progress?.duration ?? 0 });
+      setResumePromptVisible(true);
     } else {
-      play(0);
+      pushVideoPlayer(item, 0);
     }
-  }, [recordLastOpened]);
+  }, [recordLastOpened, pushVideoPlayer]);
 
   /** Manual watched toggle (edit mode): sets or clears every file the badge stands for in one dispatch. */
   const handleToggleWatched = useCallback((keys: readonly string[], watched: boolean) => {
@@ -1414,6 +1430,15 @@ export function MediaBrowserScreen({ mediaFilter, location }: MediaBrowserScreen
               </TouchableOpacity>
             </View>
           )}
+          <ResumePrompt
+            visible={resumePromptVisible}
+            title={resumePrompt?.item.label ?? ''}
+            resumeAt={resumePrompt?.resumeAt ?? 0}
+            duration={resumePrompt?.duration ?? 0}
+            onResume={() => chooseResumeStart(true)}
+            onStartOver={() => chooseResumeStart(false)}
+            onDismiss={closeResumePrompt}
+          />
           {/* Overflow menu for the bulk actions that don't fit in the toolbar. Rendered in a
               Modal so it draws above the list and dismisses on an outside tap. */}
           <Modal
