@@ -131,6 +131,12 @@ function AppRoot() {
                     }}
                   />
                   <Stack.Screen
+                    name="analysislab"
+                    options={{
+                      title: 'Analysis lab',
+                    }}
+                  />
+                  <Stack.Screen
                     name="edititem"
                     options={{
                       presentation: 'modal',

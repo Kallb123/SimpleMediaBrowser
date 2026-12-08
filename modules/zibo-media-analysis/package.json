@@ -1,0 +1,8 @@
+{
+  "name": "zibo-media-analysis",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Local Expo module: Android media probe, playback-support check, decode test and loudness metering (M0 spike of docs/library-analysis-plan.md).",
+  "main": "index.ts",
+  "types": "index.ts"
+}

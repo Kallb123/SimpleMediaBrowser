@@ -20,6 +20,10 @@ on:
         options:
           - dev
           - all
+      analysisFfmpeg:
+        type: boolean
+        description: "Library analysis M0: also build in the FFmpegKit meter (~23 MB AAR, arm64-v8a/x86_64 only; spike builds only)"
+        default: false
 
 # One build per PR; a newer push to the PR cancels the superseded PR build.
 # Push/dispatch runs, and `labeled` events for any label other than `build-apk`
@@ -108,6 +112,15 @@ jobs:
           node-version: "24"
           cache: "npm"
 
+      # ubuntu-latest moved to ubuntu-26.04, whose default JDK prints JEP 472's "restricted method
+      # in java.lang.System" warning; AGP then fails CMake configure for prefab users
+      # (react-native-screens, react-native-worklets). React Native 0.83 targets JDK 17.
+      - name: ☕ Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: 📦 Get npm cache directory path
         id: npm-cache-dir-path
         run: echo "dir=$(npm config get cache)" >> $GITHUB_OUTPUT
@@ -159,6 +172,8 @@ jobs:
         env:
           NODE_ENV: development
           APK_PATH: ${{ steps.names.outputs.apk }}
+          # Read by modules/zibo-media-analysis/android/build.gradle; empty (off) unless dispatched with analysisFfmpeg.
+          ZIBO_ANALYSIS_FFMPEG: ${{ github.event.inputs.analysisFfmpeg == 'true' && '1' || '' }}
 
       - name: 📦 Upload build artifacts to GitHub
         id: upload
