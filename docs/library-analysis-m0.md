@@ -113,7 +113,7 @@ For one video and one audiobook file:
   device volume. Pass: comfortably loud enough.
 - **Floors and quiet files:** volume can only turn a file down. A file measured quieter than the
   floor plays at 1.0 and stays that much quieter than files turned down to the floor; the panel
-  says so. First Pixel 6 run: two Paw Patrol episodes measured −23.3 and −32.0 LUFS. At the
+  says so. First Pixel 6 run: two episodes of the same children's series measured −23.3 and −32.0 LUFS. At the
   −26 floor the loud one went to 0.73 and the quiet one stayed at 1.0, 6 dB quieter, which was
   audible. Levelling them by turning down only would need a target at or below −32 LUFS, so the
   real question for Q5 is whether −32 (or the library's P10) is loud enough at full device
@@ -147,12 +147,12 @@ Fill in one column per device. Numbers come from the lab's summary panel or the 
 
 | | Device 1 | Device 2 |
 |---|---|---|
-| Files where the prediction disagrees with the manual observation | 0 of 5 checked (*Snail and the Whale*, *Thomasina* silent; *Willy Wonka*, *Wrong Trousers*, *Tabby McTat* won't play in-app). *Wrong Trousers* was first marked "played fine" by mistake | |
-| `expo-video` `isSupported` mismatches (player cross-check) | 0. One playback failure: *Willy Wonka* (HEVC Main 10, `exceeds-capabilities`): `OMX.MTK.VIDEO.DECODER.HEVC` failed, matching the prediction | |
+| Files where the prediction disagrees with the manual observation | 1 of 5 checked. An H.264 MKV with AC-3 + MP2 audio (a DVB recording) plays with sound, but was predicted silent (no audio track supported) and, from the first build's decode test, without picture (fixed since, see below). Agreed: two AC-3 MKVs silent; an HEVC Main 10 MP4 and an AV1 MKV won't play in-app (the AV1 one was first marked "played fine" by mistake) | |
+| `expo-video` `isSupported` mismatches (player cross-check) | 0. One playback failure: the HEVC Main 10 MP4 (`exceeds-capabilities`): `OMX.MTK.VIDEO.DECODER.HEVC` failed, matching the prediction | |
 | `live` vs `fromFacts` mismatches (stored facts missing a field) | | |
 | Silent-video files caught by `no-audio-decoder` / the 2 s decode test | 16 of 55 (10 DTS, 6 AC-3): no decoder at all (`createDecoderByType` fails). They play in an external player | |
-| Probe time per file, median / p90 — internal | 1.0 s / 4.3 s, max 5.7 s (storage type not recorded; the slow ones are the large 1080p MP4s) | |
-| — MicroSD | | |
+| Probe time per file, median / p90 — internal | | |
+| — MicroSD | 1.0 s / 4.3 s, max 5.7 s (the slow ones are the large 1080p MP4s) | |
 | — network share | | |
 
 ### 4.3 Q2 — Measurement bake-off
@@ -179,18 +179,22 @@ Device 1 notes:
 
 - B's meter time grows faster than the channel count: about 1.7 s for 180 s of stereo, 8.8 s for
   180 s of 5.1 (5× the time for 3× the channels).
-- On the large 1080p MP4s, reading the samples (`extract_ms`, 11–18 s) costs more than the meter
+- All files were on MicroSD. On the large 1080p MP4s, reading the samples (`extract_ms`, 11–18 s) costs more than the meter
   and the codec together, for both meters. The same files take 4–5 s to probe.
-- The first lab build's decode test failed *Willy Wonka* (a `YUV_420_888` `ImageReader` can't take
-  10-bit output) and timed out on *Tabby McTat* (H.264 decoding at 4.9× realtime but never
-  reaching the start point, probably an MKV with no seek index). Both files also fail in-app, so
-  the predictions were right, but for the wrong reason. The decode test now renders into a
+- The first lab build's decode test failed the HEVC Main 10 MP4 (a `YUV_420_888` `ImageReader`
+  can't take 10-bit output) and timed out on the DVB-recording MKV (H.264 decoding at 4.9×
+  realtime but never reaching the start point, probably a file with no seek index). The HEVC
+  file fails in-app anyway (its track is `exceeds-capabilities`), so that prediction held for the
+  wrong reason; the MKV plays, so that one was a false error. The decode test now renders into a
   `PRIVATE` `ImageReader`, renders from where the seek landed when that is far before the start,
-  and reports `inconclusive` when it runs out of time before reaching the start. *Tabby McTat*'s
-  in-app failure needs its own explanation: the player cross-check did play it (muted, 6 s).
+  and reports `inconclusive` when it runs out of time before reaching the start.
+- The same MKV's audio verdict is still wrong: the check found no playable audio track, yet it
+  plays with sound. Its two tracks are AC-3 (default) and MP2; AC-3 has no decoder on this device,
+  so the player is most likely using the MP2 track. To do: re-run it with the new
+  `track_support` CSV column to see the verdict per track, and fix the check in M1.
 - Library loudness (C sampled, 55 films): −38.8 to −14.9 LUFS, median −23.6, P10 −31.4. At the
-  −26 floor, 14 films are quieter than the target, by up to 12.8 LU (*Cinderella*, −38.8, which
-  both meters agree on).
+  −26 floor, 14 films are quieter than the target, by up to 12.8 LU (a 1950s film at −38.8,
+  which both meters agree on).
 
 ### 4.4 Q3–Q5 — Players, passthrough, floors
 
