@@ -137,21 +137,21 @@ Fill in one column per device. Numbers come from the lab's summary panel or the 
 
 | | Device 1 | Device 2 |
 |---|---|---|
-| Model / Android (SDK) | | |
+| Model / Android (SDK) | Amazon Fire HD (run 2026-12-09; model and SDK not in the CSV) | |
 | ABIs / 64-bit process | | |
 | HDR types | | |
 | Audio outputs (encodings) | | |
-| Build (with / without FFmpeg) | | |
+| Build (with / without FFmpeg) | With FFmpeg | |
 
 ### 4.2 Q1 — Compatibility
 
 | | Device 1 | Device 2 |
 |---|---|---|
-| Files where the prediction disagrees with the manual observation | | |
-| `expo-video` `isSupported` mismatches (player cross-check) | | |
+| Files where the prediction disagrees with the manual observation | 0 of 5 checked (*Snail and the Whale*, *Thomasina* silent; *Willy Wonka*, *Wrong Trousers*, *Tabby McTat* won't play in-app). *Wrong Trousers* was first marked "played fine" by mistake | |
+| `expo-video` `isSupported` mismatches (player cross-check) | 0. One playback failure: *Willy Wonka* (HEVC Main 10, `exceeds-capabilities`): `OMX.MTK.VIDEO.DECODER.HEVC` failed, matching the prediction | |
 | `live` vs `fromFacts` mismatches (stored facts missing a field) | | |
-| Silent-video files caught by `no-audio-decoder` / the 2 s decode test | | |
-| Probe time per file, median / p90 — internal | | |
+| Silent-video files caught by `no-audio-decoder` / the 2 s decode test | 16 of 55 (10 DTS, 6 AC-3): no decoder at all (`createDecoderByType` fails). They play in an external player | |
+| Probe time per file, median / p90 — internal | 1.0 s / 4.3 s, max 5.7 s (storage type not recorded; the slow ones are the large 1080p MP4s) | |
 | — MicroSD | | |
 | — network share | | |
 
@@ -159,17 +159,38 @@ Fill in one column per device. Numbers come from the lab's summary panel or the 
 
 | | Device 1 | Device 2 |
 |---|---|---|
-| B sampled: realtime factor min / median | | |
+| B sampled: realtime factor min / median | 4.7 / 7.8 (stereo 5.5 / 11.1, 5.1 4.7 / 5.6); 9–39 s per film, 15 min for the 39 films | |
 | B full: realtime factor min / median | | |
-| C sampled: realtime factor min / median | | |
+| C sampled: realtime factor min / median | 2.9 / 8.1 (on the 39 files B measured: 2.9 / 10.9). Slower than B on the large 5.1 MP4s | |
 | C full: realtime factor min / median | | |
-| B decode failures (files) | | |
-| C decode failures (files) | | |
+| B decode failures (files) | 16 (every AC-3 / DTS file: no platform decoder) | |
+| C decode failures (files) | 0 | |
 | B full vs desktop: max \|Δ\| LU (target ±0.3) | | |
 | B sampled vs desktop sampled: max \|Δ\| LU (target ±1) | | |
 | C full vs desktop: max \|Δ\| LU | | |
 | EBU 3341 tones, B: max \|Δ\| from −23.0 | | |
-| FFmpeg AAR ABIs present / SAF access worked | | |
+| FFmpeg AAR ABIs present / SAF access worked | Yes / yes | |
+
+Not run on device 1 yet: the full-mode stages, the desktop reference and the EBU tones, so the
+accuracy rows are empty. B and C sampled agree to within 0.10 LU on all 39 files both measured,
+which is FFmpeg's 0.1 LU rounding.
+
+Device 1 notes:
+
+- B's meter time grows faster than the channel count: about 1.7 s for 180 s of stereo, 8.8 s for
+  180 s of 5.1 (5× the time for 3× the channels).
+- On the large 1080p MP4s, reading the samples (`extract_ms`, 11–18 s) costs more than the meter
+  and the codec together, for both meters. The same files take 4–5 s to probe.
+- The first lab build's decode test failed *Willy Wonka* (a `YUV_420_888` `ImageReader` can't take
+  10-bit output) and timed out on *Tabby McTat* (H.264 decoding at 4.9× realtime but never
+  reaching the start point, probably an MKV with no seek index). Both files also fail in-app, so
+  the predictions were right, but for the wrong reason. The decode test now renders into a
+  `PRIVATE` `ImageReader`, renders from where the seek landed when that is far before the start,
+  and reports `inconclusive` when it runs out of time before reaching the start. *Tabby McTat*'s
+  in-app failure needs its own explanation: the player cross-check did play it (muted, 6 s).
+- Library loudness (C sampled, 55 films): −38.8 to −14.9 LUFS, median −23.6, P10 −31.4. At the
+  −26 floor, 14 films are quieter than the target, by up to 12.8 LU (*Cinderella*, −38.8, which
+  both meters agree on).
 
 ### 4.4 Q3–Q5 — Players, passthrough, floors
 

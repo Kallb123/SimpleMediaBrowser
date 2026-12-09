@@ -2,10 +2,12 @@ package expo.modules.zibomediaanalysis
 
 import android.content.Context
 import android.graphics.ImageFormat
+import android.hardware.HardwareBuffer
 import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import java.util.concurrent.atomic.AtomicInteger
@@ -21,7 +23,8 @@ import kotlin.math.min
  * `ok = false` with a message, never a rejected promise.
  *
  * Both streams start at `startSeconds` (default 10 % of the duration, at most 60 s) so that the
- * test hits real content rather than studio logos and silence at the head of the file.
+ * test hits real content rather than studio logos and silence at the head of the file. Video
+ * renders from where the seek landed instead when that is far before the start (see decodeVideo).
  */
 internal class DecodeTester(private val context: Context, private val cancel: CancelToken) {
 
@@ -50,10 +53,12 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
     decodedSeconds: Double,
     startNs: Long,
     steadyRealtimeFactor: Double? = null,
+    inconclusive: Boolean = false,
   ): LinkedHashMap<String, Any?> {
     val wallMs = elapsedMs(startNs)
     val m = LinkedHashMap<String, Any?>()
     m["ok"] = ok
+    if (inconclusive) m["inconclusive"] = true
     if (decoderName != null) m["decoderName"] = decoderName
     if (errorMessage != null) m["errorMessage"] = errorMessage
     m["decodedSeconds"] = decodedSeconds
@@ -139,6 +144,7 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
     var firstPtsUs = -1L
     var lastPtsUs = -1L
     var declaredFps = 0.0
+    var renderFromUs = 0L
     // Every output buffer, pre-roll included, for the steady-state speed (see streamResult).
     var firstOutNs = 0L
     var lastOutNs = 0L
@@ -166,6 +172,7 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
         else -> 0.0
       }
       if (fps > 0) m["frameRate"] = fps
+      m["startSeconds"] = renderFromUs / 1e6
       return m
     }
 
@@ -184,10 +191,18 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
       // Frames go to an ImageReader surface: no UI needed, but the decoder really renders.
       // Its listener drains and closes every image straight away on its own thread, so the
       // reader's 3 buffers never run out and the decoder never blocks on output.
+      // PRIVATE format: the reader takes whatever buffer layout the decoder picks, as a real video
+      // surface does, and the test never reads pixels. A YUV_420_888 reader can't take a 10-bit
+      // decoder's output (P010), so Main 10 / 10-bit files would fail the test whether or not the
+      // device can play them.
       val t = HandlerThread("ZiboDecodeTestImages")
       t.start()
       thread = t
-      val r = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 3)
+      val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        ImageReader.newInstance(width, height, ImageFormat.PRIVATE, 3, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
+      } else {
+        ImageReader.newInstance(width, height, ImageFormat.PRIVATE, 3)
+      }
       reader = r
       r.setOnImageAvailableListener({ rd ->
         try {
@@ -207,6 +222,11 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
       c.configure(format, r.surface, null, 0)
       c.start()
       ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+      // A file without a seek index (an MKV with no Cues) lands far before the start, often at 0.
+      // Decoding all the way up to the start would use up the time cap, so render from where it
+      // landed instead.
+      val landedUs = ex.sampleTime
+      renderFromUs = if (landedUs >= 0 && startUs - landedUs > MAX_PREROLL_US) landedUs else startUs
 
       val info = MediaCodec.BufferInfo()
       val begin = System.nanoTime()
@@ -255,7 +275,7 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
             lastOutNs = t
           }
           // Frames before the start were decoded only to reach it from the previous key frame.
-          val render = isFrame && info.presentationTimeUs >= startUs
+          val render = isFrame && info.presentationTimeUs >= renderFromUs
           c.releaseOutputBuffer(outIdx, render)
           if (render) {
             if (rendered == 0) firstPtsUs = info.presentationTimeUs
@@ -282,6 +302,25 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
       return withVideoFields(streamResult(ok, decoderName, message, seconds, start, steadyRtf()))
     } catch (e: AnalysisCancelledException) {
       throw e
+    } catch (e: DecodeTimeoutException) {
+      // Out of time while the decoder was still producing frames: it works, it is just slow (the
+      // low realtimeFactor raises may-stutter), or it never got through the pre-roll to the start.
+      logW("video decode test timed out", e)
+      return withVideoFields(
+        when {
+          rendered > 0 && images.get() > 0 -> streamResult(true, decoderName, null, decodedSeconds(), start, steadyRtf())
+          firstOutPtsUs >= 0 -> streamResult(
+            false,
+            decoderName,
+            "${e.message} before reaching the test point (the decoder was still producing frames)",
+            decodedSeconds(),
+            start,
+            steadyRtf(),
+            inconclusive = true,
+          )
+          else -> streamResult(false, decoderName, e.rootMessage(), decodedSeconds(), start, steadyRtf())
+        },
+      )
     } catch (e: Exception) {
       logW("video decode test failed", e)
       return withVideoFields(streamResult(false, decoderName, e.rootMessage(), decodedSeconds(), start, steadyRtf()))
@@ -322,5 +361,11 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
 
     /** Per-stream wall-time cap from the plan: a hung decoder must not hang the lab. */
     const val STREAM_CAP_MS = 10_000L
+
+    /**
+     * A seek that lands further than this before the start is treated as a file without a seek
+     * index. Key frames are rarely more than 10 s apart.
+     */
+    const val MAX_PREROLL_US = 15_000_000L
   }
 }

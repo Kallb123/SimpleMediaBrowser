@@ -120,7 +120,9 @@ export interface TrackSupport {
   support: FormatSupport;
   /**
    * True only for 'handled'. This is the same rule as expo-video's `VideoTrack.isSupported`
-   * (`Tracks.Group.isTrackSupported(i)`), so the two should agree.
+   * (`Tracks.Group.isTrackSupported(i)`), so the two should agree. Counting
+   * 'exceeds-capabilities' as unsupported matches the player: ExoPlayer still tries such a track,
+   * but on the M0 Fire HD run the 10-bit HEVC file rated this way failed to play in-app.
    */
   supported: boolean;
   /** Name of the decoder Media3 would pick, when it found one. */
@@ -153,6 +155,13 @@ export interface DecodeTestOptions {
 
 export interface DecodeStreamResult {
   ok: boolean;
+  /**
+   * Video only. Set with ok = false when the test ran out of time while the decoder was still
+   * producing output, before it reached the test point: the test couldn't finish, which is not a
+   * decode failure. (Running out of time after rendering frames gives ok = true with a low
+   * realtimeFactor.)
+   */
+  inconclusive?: boolean;
   decoderName?: string;
   errorMessage?: string;
   /** Content seconds decoded. */
@@ -173,7 +182,15 @@ export interface DecodeTestResult {
     /** Highest absolute sample, 0..1. */
     peak: number;
   };
-  video?: DecodeStreamResult & { frames: number; frameRate?: number };
+  video?: DecodeStreamResult & {
+    frames: number;
+    frameRate?: number;
+    /**
+     * Where rendering started, seconds: the requested start, or where the seek landed when that
+     * was far before it (a file without a seek index).
+     */
+    startSeconds?: number;
+  };
   wallMs: number;
 }
 
