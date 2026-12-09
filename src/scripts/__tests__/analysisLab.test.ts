@@ -33,6 +33,7 @@ import {
     reportToCsv,
     sampleWindows,
     summarizeReport,
+    trackSupportLabel,
     worstSeverity,
     type LabFileResult,
     type LabReport,
@@ -210,6 +211,24 @@ describe('predictOutcome', () => {
         const o3 = predictOutcome(p, s, failedVideo);
         expect(o3.issues).toContain('decode-failed');
         expect(o3.video).toBe('black-screen');
+    });
+
+    it('an inconclusive video decode test is not a decode failure', () => {
+        const p = probe([V(0), A(1, 0)]);
+        const s = support([verdict(0, true), verdict(1, true)]);
+        const o = predictOutcome(p, s, {
+            video: { ok: false, inconclusive: true, decodedSeconds: 0, wallMs: 10000, realtimeFactor: 4.9, frames: 0, errorMessage: 'timed out' },
+            wallMs: 10000,
+        });
+        expect(o.video).toBe('plays');
+        expect(o.issues).not.toContain('decode-failed');
+        expect(o.issues).not.toContain('may-stutter');
+    });
+
+    it('exceeds-capabilities counts as unsupported (a 10-bit HEVC file rated so failed on the Fire HD)', () => {
+        const o = predictOutcome(probe([V(0, { mimeType: 'video/hevc' }), A(1, 0)]), support([verdict(0, false, 'exceeds-capabilities'), verdict(1, true)]));
+        expect(o.video).toBe('black-screen');
+        expect(o.issues).toContain('no-video-decoder');
     });
 
     it('keeps audio playable when another supported track exists despite the default decoding silent', () => {
@@ -633,6 +652,9 @@ describe('reportToCsv', () => {
         expect(lines[1]).toContain('"error: bad, really"');
         expect(lines[1]).toContain('subtitles-basic-styling');
         expect(lines[1]).toContain(',-23.50,-23.00,');
+        expect(cell('track_support')).toBe('v0:handled;a0:handled;s0:handled');
+        expect(cell('manual')).toBe('played-fine');
+        expect(cell('manual_mismatch')).toBe('');
         expect(lines[2].startsWith('internal,none.mkv,')).toBe(true);
         // Column count of the simple (unquoted-comma-free) header matches the empty row.
         const cols = (s: string) => s.split(',').length;
@@ -674,5 +696,30 @@ describe('autoTarget', () => {
         expect(autoTarget([], FLOOR_AUDIOBOOK_LUFS)).toMatchObject({ basis: 'standard', p10: null, count: 0 });
         expect(autoTarget(pixelRun.slice(0, AUTO_TARGET_MIN_ITEMS - 1), FLOOR_VIDEO_LUFS).basis).toBe('standard');
         expect(autoTarget(pixelRun.slice(0, AUTO_TARGET_MIN_ITEMS), FLOOR_VIDEO_LUFS).basis).not.toBe('standard');
+    });
+});
+
+// ─── trackSupportLabel / CSV manual mismatch ─────────────────────────────────
+
+describe('trackSupportLabel', () => {
+    it('labels each live verdict by kind and kind index', () => {
+        const p = probe([V(0), A(1, 0), A(2, 1), S(3, 0)]);
+        const s = support([verdict(0, false, 'exceeds-capabilities'), verdict(1, false, 'unsupported-subtype'), verdict(2, true), verdict(3, true), verdict(9, true)]);
+        expect(trackSupportLabel(p, s)).toBe('v0:exceeds-capabilities;a0:unsupported-subtype;a1:handled;s0:handled;#9:handled');
+        expect(trackSupportLabel(p, undefined)).toBe('');
+        expect(trackSupportLabel(undefined, s)).toBe('');
+    });
+
+    it('fills manual_mismatch and marks an inconclusive video decode in the CSV', () => {
+        const f = file({
+            filename: 'b.mkv',
+            probe: probe([V(0, { mimeType: 'video/av01' }), A(1, 0)]),
+            support: support([verdict(0, false, 'unsupported-subtype'), verdict(1, true)]),
+            decodeTest: { video: { ok: false, inconclusive: true, decodedSeconds: 0, wallMs: 10000, realtimeFactor: 1, frames: 0 }, wallMs: 10000 },
+            manual: 'played-fine',
+        });
+        const lines = reportToCsv(report([f])).trimEnd().split('\r\n');
+        expect(lines[1]).toContain('"played fine, but predicted: video would be black"');
+        expect(lines[1]).toContain(',inconclusive,');
     });
 });

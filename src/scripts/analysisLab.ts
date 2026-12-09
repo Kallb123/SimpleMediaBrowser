@@ -184,7 +184,9 @@ export function predictOutcome(
     if (isVideoFile) {
         out.video = video.some(supported) ? 'plays' : 'black-screen';
         if (out.video === 'black-screen') issues.push('no-video-decoder');
-        if (decodeTest?.video && !decodeTest.video.ok) {
+        // An inconclusive test (it ran out of time before reaching the test point, with the
+        // decoder still producing frames) says nothing either way.
+        if (decodeTest?.video && !decodeTest.video.ok && !decodeTest.video.inconclusive) {
             decodeFailed = true;
             out.video = 'black-screen';
         }
@@ -804,10 +806,22 @@ export function subtitleFormatsLabel(probe: ProbeResult | undefined): string {
     return tracksOf(probe, 'subtitle').map(t => stripMimePrefix(subtitleFormat(t))).join(';');
 }
 
+/** The live Media3 verdict per track, e.g. `v0:exceeds-capabilities;a0:unsupported-subtype;s0:handled`. */
+export function trackSupportLabel(probe: ProbeResult | undefined, support: CheckSupportResult | null | undefined): string {
+    if (!probe || !support) return '';
+    const letter: Record<ProbeTrack['kind'], string> = { video: 'v', audio: 'a', subtitle: 's', other: 'o' };
+    return support.live
+        .map(v => {
+            const t = probe.tracks.find(pt => pt.index === v.index);
+            return t ? `${letter[t.kind]}${t.kindIndex}:${v.support}` : `#${v.index}:${v.support}`;
+        })
+        .join(';');
+}
+
 export function reportToCsv(report: LabReport, reference?: DesktopReference | null): string {
     const header = [
-        'folder', 'filename', 'container', 'duration_s', 'video_codecs', 'audio_codecs', 'subtitle_formats', 'probe_ms',
-        'predicted_issues', 'player_mismatches', 'manual',
+        'folder', 'filename', 'container', 'duration_s', 'video_codecs', 'audio_codecs', 'subtitle_formats', 'track_support', 'probe_ms',
+        'predicted_issues', 'player_mismatches', 'manual', 'manual_mismatch',
         'decode_audio_ok', 'decode_audio_rtf', 'decode_audio_error', 'decode_video_ok', 'decode_video_rtf', 'decode_video_error',
     ];
     for (const slot of METER_SLOTS) header.push(`${slot}_lufs`, `${slot}_rtf`, `${slot}_wall_ms`, `${slot}_meter_ms`, `${slot}_extract_ms`);
@@ -828,14 +842,16 @@ export function reportToCsv(report: LabReport, reference?: DesktopReference | nu
             videoCodecsLabel(f.probe),
             audioCodecsLabel(f.probe),
             subtitleFormatsLabel(f.probe),
+            trackSupportLabel(f.probe, f.support),
             f.probe ? Math.round(f.probe.wallMs) : '',
             (predicted?.issues ?? []).join(';'),
             playerMm.join('; '),
             f.manual,
+            predicted ? compareManual(predicted, f.manual) ?? '' : '',
             f.decodeTest?.audio ? f.decodeTest.audio.ok && !f.decodeTest.audio.allZero : '',
             fmt(f.decodeTest?.audio?.realtimeFactor, 1),
             f.decodeTest?.audio?.errorMessage ?? (f.decodeTest?.audio?.allZero ? 'all samples zero' : ''),
-            f.decodeTest?.video ? f.decodeTest.video.ok : '',
+            f.decodeTest?.video ? (f.decodeTest.video.inconclusive ? 'inconclusive' : f.decodeTest.video.ok) : '',
             fmt(f.decodeTest?.video?.realtimeFactor, 1),
             f.decodeTest?.video?.errorMessage ?? '',
         ];
