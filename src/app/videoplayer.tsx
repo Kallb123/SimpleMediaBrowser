@@ -1,7 +1,9 @@
+import type { ComponentProps } from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams, useNavigation } from 'expo-router';
 import { StackActions } from '@react-navigation/native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { StatusBar } from 'expo-status-bar';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import type { VideoPlayer } from 'expo-video';
@@ -15,6 +17,7 @@ import { isWatchedPosition, resumePosition } from '@/scripts/videoProgress';
 import { setEpisodeLastOpened, setPersonalLastOpened } from '@/store/libraryReducer';
 import {
   selectVideoAutoPlayNext,
+  selectVideoExternalAppButtonEnabled,
   selectVideoPlaybackRate,
   selectVideoSpeedControlEnabled,
   selectVideoTrackPickerEnabled,
@@ -25,6 +28,7 @@ import { useBedtime } from '@/contexts/BedtimeContext';
 import { useAppDispatch, useAppStore } from '@/hooks/useRedux';
 import { useVideoTracks } from '@/hooks/useVideoTracks';
 import { OptionSheet } from '@/components/OptionSheet';
+import { PlaybackProblemPrompt } from '@/components/PlaybackProblemPrompt';
 import { UpNextCard } from '@/components/UpNextCard';
 import { VideoControls } from '@/components/VideoControls';
 import { VideoTrackPicker } from '@/components/VideoTrackPicker';
@@ -47,18 +51,55 @@ const LOAD_TIMEOUT_MS = 30_000;
  * error status; the others are failures it never reports: a video track the device cannot decode
  * (the sound plays over a black screen) and a load that never finishes.
  */
-type Problem = { kind: 'error' } | { kind: 'unsupported'; mimeType: string } | { kind: 'slow' };
+type Problem = { kind: 'error' } | { kind: 'unsupported'; mimeType: string } | { kind: 'slow' } | { kind: 'manual' };
 
-const problemMessage = (problem: Problem) => {
+type IconName = ComponentProps<typeof Ionicons>['name'];
+
+interface ProblemDescription {
+  icon: IconName;
+  heading: string;
+  message: string;
+  detail?: string;
+  /** The secondary button that dismisses the prompt and carries on; the error has none. */
+  dismiss?: { label: string; icon: IconName };
+}
+
+/**
+ * What the prompt says for each kind. `manual` is not a failure: the user tapped the "Open in another
+ * app" corner button, and the prompt asks first so a stray tap does not leave the video.
+ */
+const describeProblem = (problem: Problem): ProblemDescription => {
   switch (problem.kind) {
-    case 'error': return 'This file could not be played.';
-    case 'unsupported': return `This device can't show the picture in this file (${problem.mimeType}).`;
-    case 'slow': return 'This file is taking a long time to load.';
+    case 'error':
+      return {
+        icon: 'sad-outline',
+        heading: "This video won't play here",
+        message: 'Another video app on this device might be able to play it.',
+      };
+    case 'unsupported':
+      return {
+        icon: 'eye-off-outline',
+        heading: "The picture can't be shown",
+        message: "This device can't show the picture in this video, so you'd only hear the sound. Another video app might show it.",
+        detail: problem.mimeType,
+        dismiss: { label: 'Play anyway', icon: 'volume-high-outline' },
+      };
+    case 'slow':
+      return {
+        icon: 'hourglass-outline',
+        heading: 'This video is taking a while',
+        message: "It's still loading. You can keep waiting or try another video app.",
+        dismiss: { label: 'Keep waiting', icon: 'time-outline' },
+      };
+    case 'manual':
+      return {
+        icon: 'open-outline',
+        heading: 'Open in another app?',
+        message: "If this video isn't playing properly, another video app might do better.",
+        dismiss: { label: 'Keep watching', icon: 'play' },
+      };
   }
 };
-
-/** The button that dismisses the overlay and carries on; the error has none. */
-const DISMISS_LABELS = { unsupported: 'Play anyway', slow: 'Keep waiting' } as const;
 
 /**
  * Closes the player, or goes home when it was opened without anything under it. "Home" is the
@@ -182,6 +223,7 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
     const speedControl = selectVideoSpeedControlEnabled(state);
     return {
       trackPicker: selectVideoTrackPickerEnabled(state),
+      externalAppButton: selectVideoExternalAppButtonEnabled(state),
       speedControl,
       // With the control off the video always plays at normal speed, whatever was remembered.
       playbackRate: speedControl ? selectVideoPlaybackRate(state) : 1,
@@ -190,8 +232,10 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
     };
   });
   const [problem, setProblem] = useState<Problem | null>(null);
-  // Set while the unsupported-picture overlay is up, so a late `readyToPlay` does not start the sound.
+  // Set while the unsupported-picture or manual "open in another app" prompt is up, so a late `readyToPlay` does not start the sound.
   const holdPlayback = useRef(false);
+  // Whether the "Keep watching" button of the manual prompt should start playback again.
+  const resumeAfterManual = useRef(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(settings.playbackRate);
@@ -295,17 +339,36 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
   }, [player, path, parsedPath, title, startAt, settings.playbackRate]);
 
   const openExternally = () => {
-    logger.log(TAG, `Falling back to the external player for ${path}`);
+    logger.log(
+      TAG,
+      problem?.kind === 'manual'
+        ? `User chose to open ${path} in another app`
+        : `Falling back to the external player for ${path} (${problem?.kind ?? 'no problem'})`,
+    );
     openMediaInExternalApp(path, filename).catch((e: unknown) => {
       logger.error(TAG, `Failed to open file: ${path}`, e);
     });
     closeScreen();
   };
 
+  // Asks before leaving, so a stray tap does not end the video: pauses and shows the manual prompt
+  // (never over a real problem: its own dismiss would not release the hold).
+  const askOpenExternally = () => {
+    if (problem) return;
+    resumeAfterManual.current = player.status !== 'readyToPlay' || player.playing;
+    holdPlayback.current = true;
+    player.pause();
+    setProblem({ kind: 'manual' });
+  };
+
   const dismissProblem = () => {
     if (problem?.kind === 'unsupported') {
       holdPlayback.current = false;
       player.play();
+    } else if (problem?.kind === 'manual') {
+      holdPlayback.current = false;
+      // Not ready yet: `onReady` starts it now that the hold is gone.
+      if (resumeAfterManual.current && player.status === 'readyToPlay') player.play();
     }
     setProblem(null);
   };
@@ -327,6 +390,16 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
         onBack={closeScreen}
         topRight={
           <>
+            {settings.externalAppButton && (
+              <TouchableOpacity
+                style={styles.cornerButton}
+                onPress={askOpenExternally}
+                accessibilityRole="button"
+                accessibilityLabel="Open in another app"
+              >
+                <Ionicons name="open-outline" size={26} color="#fff" />
+              </TouchableOpacity>
+            )}
             {settings.speedControl && (
               <TouchableOpacity
                 style={styles.cornerButton}
@@ -373,15 +446,23 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
           onClose={() => setPickerOpen(false)}
         />
       )}
-      {problem && (
-        <View style={[StyleSheet.absoluteFill, styles.center, styles.overlay]}>
-          <Text style={styles.title} numberOfLines={2}>{title}</Text>
-          <Text style={styles.message}>{problemMessage(problem)}</Text>
-          <OverlayButton label="Open in external player" onPress={openExternally} />
-          {problem.kind !== 'error' && <OverlayButton label={DISMISS_LABELS[problem.kind]} onPress={dismissProblem} />}
-          <OverlayButton label="Close" onPress={closeScreen} />
-        </View>
-      )}
+      {problem && (() => {
+        const description = describeProblem(problem);
+        return (
+          <PlaybackProblemPrompt
+            title={title}
+            heading={description.heading}
+            message={description.message}
+            detail={description.detail}
+            icon={description.icon}
+            onOpenExternally={openExternally}
+            dismissLabel={description.dismiss?.label}
+            dismissIcon={description.dismiss?.icon}
+            onDismiss={description.dismiss ? dismissProblem : undefined}
+            onClose={closeScreen}
+          />
+        );
+      })()}
     </View>
   );
 }
@@ -397,8 +478,6 @@ function OverlayButton({ label, onPress }: { label: string; onPress: () => void 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   center: { flex: 1, backgroundColor: '#000', alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 },
-  overlay: { backgroundColor: 'rgba(0, 0, 0, 0.85)' },
-  title: { color: '#fff', fontSize: 18, fontWeight: '600', textAlign: 'center' },
   message: { color: '#ccc', fontSize: 16, textAlign: 'center' },
   button: { minWidth: 220, paddingVertical: 12, paddingHorizontal: 20, borderRadius: 8, backgroundColor: '#333', alignItems: 'center' },
   buttonText: { color: '#fff', fontSize: 16 },

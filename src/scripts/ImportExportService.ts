@@ -48,6 +48,7 @@ import {
     setVideoShowProgressBar,
     setVideoTrackPickerEnabled,
     setVideoSpeedControlEnabled,
+    setVideoExternalAppButtonEnabled,
     setVideoPlaybackRate,
     setVideoAutoPlayNext,
     setBedtimeEnabled,
@@ -275,6 +276,7 @@ export async function exportJson(options: JsonExportOptions): Promise<void> {
             videoShowProgressBar: s.videoShowProgressBar,
             videoTrackPickerEnabled: s.videoTrackPickerEnabled,
             videoSpeedControlEnabled: s.videoSpeedControlEnabled,
+            videoExternalAppButtonEnabled: s.videoExternalAppButtonEnabled,
             videoPlaybackRate: s.videoPlaybackRate,
             videoAutoPlayNext: s.videoAutoPlayNext,
             bedtimeEnabled: s.bedtimeEnabled,
@@ -400,6 +402,7 @@ export async function importJson(): Promise<{ applied: string[] }> {
         if (typeof s.videoShowProgressBar === 'boolean') store.dispatch(setVideoShowProgressBar(s.videoShowProgressBar));
         if (typeof s.videoTrackPickerEnabled === 'boolean') store.dispatch(setVideoTrackPickerEnabled(s.videoTrackPickerEnabled));
         if (typeof s.videoSpeedControlEnabled === 'boolean') store.dispatch(setVideoSpeedControlEnabled(s.videoSpeedControlEnabled));
+        if (typeof s.videoExternalAppButtonEnabled === 'boolean') store.dispatch(setVideoExternalAppButtonEnabled(s.videoExternalAppButtonEnabled));
         if (typeof s.videoPlaybackRate === 'number' && Number.isFinite(s.videoPlaybackRate)) store.dispatch(setVideoPlaybackRate(s.videoPlaybackRate));
         if (s.videoAutoPlayNext === 'off' || s.videoAutoPlayNext === 'prompt' || s.videoAutoPlayNext === 'countdown') store.dispatch(setVideoAutoPlayNext(s.videoAutoPlayNext as videoAutoPlayNextModes));
         if (typeof s.bedtimeEnabled === 'boolean') store.dispatch(setBedtimeEnabled(s.bedtimeEnabled));

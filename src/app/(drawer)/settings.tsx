@@ -8,7 +8,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { router, useFocusEffect } from 'expo-router';
 import { useNavigation } from '@react-navigation/native';
 import { useDispatch, useSelector } from 'react-redux';
-import { dataSources, IMediaSource, selectDataSource, selectMediaSources, selectMediaStructure, selectPassword, selectViewOrientation, selectViewScale, setDataSource, setMediaStructure, setPassword, setViewOrientation, setViewScale, viewOrientations, viewTypes, removeMediaSource, updateMediaSourceMetadata, selectTmdbApiKey, setTmdbApiKey, selectTvdbApiKey, setTvdbApiKey, selectTvdbPin, setTvdbPin, defaultPages, selectDefaultPage, setDefaultPage, selectEnablePosterFetching, setEnablePosterFetching, selectEnableThumbnailGeneration, setEnableThumbnailGeneration, selectRescanOnStartup, setRescanOnStartup, selectFetchEpisodeNames, setFetchEpisodeNames, selectFetchEpisodeThumbnails, setFetchEpisodeThumbnails, appColorSchemes, selectAppColorScheme, setAppColorScheme, videoPlayers, selectVideoPlayer, setVideoPlayer, audiobookPlayers, selectAudiobookPlayer, setAudiobookPlayer, keyboardHandlingModes, selectKeyboardHandling, setKeyboardHandling, selectAudiobookRewindSeconds, setAudiobookRewindSeconds, sortOrders, selectSortOrder, setSortOrder, contentTypes, selectBedtimeEnabled, setBedtimeEnabled, selectBedtimeSlots, setBedtimeSlots, type BedtimeSlot, selectBedtimeAllowedTypes, setBedtimeAllowedTypes, videoAutoPlayNextModes, selectVideoShowProgressBar, setVideoShowProgressBar, selectVideoTrackPickerEnabled, setVideoTrackPickerEnabled, selectVideoSpeedControlEnabled, setVideoSpeedControlEnabled, selectVideoAutoPlayNext, setVideoAutoPlayNext, selectShowSidebarSort, setShowSidebarSort, personalLayouts, selectPersonalLayout, setPersonalLayout } from '@/store/settingsReducer';
+import { dataSources, IMediaSource, selectDataSource, selectMediaSources, selectMediaStructure, selectPassword, selectViewOrientation, selectViewScale, setDataSource, setMediaStructure, setPassword, setViewOrientation, setViewScale, viewOrientations, viewTypes, removeMediaSource, updateMediaSourceMetadata, selectTmdbApiKey, setTmdbApiKey, selectTvdbApiKey, setTvdbApiKey, selectTvdbPin, setTvdbPin, defaultPages, selectDefaultPage, setDefaultPage, selectEnablePosterFetching, setEnablePosterFetching, selectEnableThumbnailGeneration, setEnableThumbnailGeneration, selectRescanOnStartup, setRescanOnStartup, selectFetchEpisodeNames, setFetchEpisodeNames, selectFetchEpisodeThumbnails, setFetchEpisodeThumbnails, appColorSchemes, selectAppColorScheme, setAppColorScheme, videoPlayers, selectVideoPlayer, setVideoPlayer, audiobookPlayers, selectAudiobookPlayer, setAudiobookPlayer, keyboardHandlingModes, selectKeyboardHandling, setKeyboardHandling, selectAudiobookRewindSeconds, setAudiobookRewindSeconds, sortOrders, selectSortOrder, setSortOrder, contentTypes, selectBedtimeEnabled, setBedtimeEnabled, selectBedtimeSlots, setBedtimeSlots, type BedtimeSlot, selectBedtimeAllowedTypes, setBedtimeAllowedTypes, videoAutoPlayNextModes, selectVideoShowProgressBar, setVideoShowProgressBar, selectVideoTrackPickerEnabled, setVideoTrackPickerEnabled, selectVideoSpeedControlEnabled, setVideoSpeedControlEnabled, selectVideoExternalAppButtonEnabled, setVideoExternalAppButtonEnabled, selectVideoAutoPlayNext, setVideoAutoPlayNext, selectShowSidebarSort, setShowSidebarSort, personalLayouts, selectPersonalLayout, setPersonalLayout } from '@/store/settingsReducer';
 import { clearLibraryAndMovies, clearPosterOverrides, clearTvdbPosterOverrides, clearThumbnails, clearAllOverrides } from '@/store/libraryReducer';
 import Slider from '@react-native-community/slider';
 import { useColorScheme } from '@/hooks/useColorScheme';
@@ -307,6 +307,7 @@ export default function SettingsPrompt() {
   const [videoShowProgressBar, setLocalVideoShowProgressBar] = useState(true);
   const [videoTrackPickerEnabled, setLocalVideoTrackPickerEnabled] = useState(true);
   const [videoSpeedControlEnabled, setLocalVideoSpeedControlEnabled] = useState(true);
+  const [videoExternalAppButtonEnabled, setLocalVideoExternalAppButtonEnabled] = useState(true);
   const [videoAutoPlayNext, setLocalVideoAutoPlayNext] = useState('prompt' as videoAutoPlayNextModes);
   const [audiobookPlayer, setLocalAudiobookPlayer] = useState('inapp' as audiobookPlayers);
   const [keyboardHandling, setLocalKeyboardHandling] = useState('legacy' as keyboardHandlingModes);
@@ -344,6 +345,7 @@ export default function SettingsPrompt() {
   const settingsVideoShowProgressBar = useSelector(selectVideoShowProgressBar);
   const settingsVideoTrackPickerEnabled = useSelector(selectVideoTrackPickerEnabled);
   const settingsVideoSpeedControlEnabled = useSelector(selectVideoSpeedControlEnabled);
+  const settingsVideoExternalAppButtonEnabled = useSelector(selectVideoExternalAppButtonEnabled);
   const settingsVideoAutoPlayNext = useSelector(selectVideoAutoPlayNext);
   const settingsAudiobookPlayer = useSelector(selectAudiobookPlayer);
   const settingsPersonalLayout = useSelector(selectPersonalLayout);
@@ -427,6 +429,7 @@ export default function SettingsPrompt() {
       setLocalVideoShowProgressBar(settingsVideoShowProgressBar);
       setLocalVideoTrackPickerEnabled(settingsVideoTrackPickerEnabled);
       setLocalVideoSpeedControlEnabled(settingsVideoSpeedControlEnabled);
+      setLocalVideoExternalAppButtonEnabled(settingsVideoExternalAppButtonEnabled);
       setLocalVideoAutoPlayNext(settingsVideoAutoPlayNext);
       setLocalAudiobookPlayer(settingsAudiobookPlayer);
       setLocalPersonalLayout(settingsPersonalLayout);
@@ -438,7 +441,7 @@ export default function SettingsPrompt() {
     } catch (e) {
       logger.error('Settings', 'Exception while syncing local settings state', e as Error);
     }
-  }, [settingsPassword, settingsTmdbApiKey, settingsTvdbApiKey, settingsTvdbPin, settingsDataSource, settingsMediaStructure, settingsViewOrientation, settingsViewScale, settingsDefaultPage, settingsEnablePosterFetching, settingsEnableThumbnailGeneration, settingsRescanOnStartup, settingsFetchEpisodeNames, settingsFetchEpisodeThumbnails, settingsAppColorScheme, settingsSortOrder, settingsShowSidebarSort, settingsVideoPlayer, settingsVideoShowProgressBar, settingsVideoTrackPickerEnabled, settingsVideoSpeedControlEnabled, settingsVideoAutoPlayNext, settingsAudiobookPlayer, settingsPersonalLayout, settingsKeyboardHandling, settingsAudiobookRewindSeconds, settingsBedtimeEnabled, settingsBedtimeSlots, settingsBedtimeAllowedTypes]));
+  }, [settingsPassword, settingsTmdbApiKey, settingsTvdbApiKey, settingsTvdbPin, settingsDataSource, settingsMediaStructure, settingsViewOrientation, settingsViewScale, settingsDefaultPage, settingsEnablePosterFetching, settingsEnableThumbnailGeneration, settingsRescanOnStartup, settingsFetchEpisodeNames, settingsFetchEpisodeThumbnails, settingsAppColorScheme, settingsSortOrder, settingsShowSidebarSort, settingsVideoPlayer, settingsVideoShowProgressBar, settingsVideoTrackPickerEnabled, settingsVideoSpeedControlEnabled, settingsVideoExternalAppButtonEnabled, settingsVideoAutoPlayNext, settingsAudiobookPlayer, settingsPersonalLayout, settingsKeyboardHandling, settingsAudiobookRewindSeconds, settingsBedtimeEnabled, settingsBedtimeSlots, settingsBedtimeAllowedTypes]));
 
   // Leaving Settings closes any open category, so the next visit starts at the category list.
   useFocusEffect(useCallback(() => () => setActiveSection(null), []));
@@ -563,6 +566,11 @@ export default function SettingsPrompt() {
         dispatch(setVideoSpeedControlEnabled(videoSpeedControlEnabled));
         changeCount++;
       }
+      if (videoExternalAppButtonEnabled !== settingsVideoExternalAppButtonEnabled) {
+        logger.log('Settings', `Persisting: videoExternalAppButtonEnabled changed ${settingsVideoExternalAppButtonEnabled} → ${videoExternalAppButtonEnabled}`);
+        dispatch(setVideoExternalAppButtonEnabled(videoExternalAppButtonEnabled));
+        changeCount++;
+      }
       if (videoAutoPlayNext && videoAutoPlayNext !== settingsVideoAutoPlayNext) {
         logger.log('Settings', `Persisting: videoAutoPlayNext changed ${settingsVideoAutoPlayNext} → ${videoAutoPlayNext}`);
         dispatch(setVideoAutoPlayNext(videoAutoPlayNext));
@@ -612,7 +620,7 @@ export default function SettingsPrompt() {
     } catch (e) {
       logger.error('Settings', 'Exception while saving settings', e as Error);
     }
-  }, [dispatch, password, settingsPassword, dataSource, settingsDataSource, mediaStructure, settingsMediaStructure, viewOrientation, settingsViewOrientation, viewScale, settingsViewScale, tmdbApiKey, settingsTmdbApiKey, tvdbApiKey, settingsTvdbApiKey, tvdbPin, settingsTvdbPin, defaultPage, settingsDefaultPage, enablePosterFetching, settingsEnablePosterFetching, enableThumbnailGeneration, settingsEnableThumbnailGeneration, rescanOnStartup, settingsRescanOnStartup, fetchEpisodeNames, settingsFetchEpisodeNames, fetchEpisodeThumbnails, settingsFetchEpisodeThumbnails, appColorScheme, settingsAppColorScheme, sortOrder, settingsSortOrder, showSidebarSort, settingsShowSidebarSort, videoPlayer, settingsVideoPlayer, videoShowProgressBar, settingsVideoShowProgressBar, videoTrackPickerEnabled, settingsVideoTrackPickerEnabled, videoSpeedControlEnabled, settingsVideoSpeedControlEnabled, videoAutoPlayNext, settingsVideoAutoPlayNext, audiobookPlayer, settingsAudiobookPlayer, personalLayout, settingsPersonalLayout, keyboardHandling, settingsKeyboardHandling, audiobookRewindSeconds, settingsAudiobookRewindSeconds, bedtimeEnabled, settingsBedtimeEnabled, bedtimeSlots, settingsBedtimeSlots, bedtimeAllowedTypes, settingsBedtimeAllowedTypes]);
+  }, [dispatch, password, settingsPassword, dataSource, settingsDataSource, mediaStructure, settingsMediaStructure, viewOrientation, settingsViewOrientation, viewScale, settingsViewScale, tmdbApiKey, settingsTmdbApiKey, tvdbApiKey, settingsTvdbApiKey, tvdbPin, settingsTvdbPin, defaultPage, settingsDefaultPage, enablePosterFetching, settingsEnablePosterFetching, enableThumbnailGeneration, settingsEnableThumbnailGeneration, rescanOnStartup, settingsRescanOnStartup, fetchEpisodeNames, settingsFetchEpisodeNames, fetchEpisodeThumbnails, settingsFetchEpisodeThumbnails, appColorScheme, settingsAppColorScheme, sortOrder, settingsSortOrder, showSidebarSort, settingsShowSidebarSort, videoPlayer, settingsVideoPlayer, videoShowProgressBar, settingsVideoShowProgressBar, videoTrackPickerEnabled, settingsVideoTrackPickerEnabled, videoSpeedControlEnabled, settingsVideoSpeedControlEnabled, videoExternalAppButtonEnabled, settingsVideoExternalAppButtonEnabled, videoAutoPlayNext, settingsVideoAutoPlayNext, audiobookPlayer, settingsAudiobookPlayer, personalLayout, settingsPersonalLayout, keyboardHandling, settingsKeyboardHandling, audiobookRewindSeconds, settingsAudiobookRewindSeconds, bedtimeEnabled, settingsBedtimeEnabled, bedtimeSlots, settingsBedtimeSlots, bedtimeAllowedTypes, settingsBedtimeAllowedTypes]);
 
   const navigation = useNavigation();
   const saveRef = useRef(save);
@@ -1184,6 +1192,13 @@ export default function SettingsPrompt() {
               label="Playback speed control"
               value={videoSpeedControlEnabled}
               onValueChange={setLocalVideoSpeedControlEnabled}
+              disabled={inAppOnly}
+            />
+            <SwitchRow
+              label="Open in another app button"
+              description="Shows a button on the player that hands the video to another app, for when it doesn't play properly."
+              value={videoExternalAppButtonEnabled}
+              onValueChange={setLocalVideoExternalAppButtonEnabled}
               disabled={inAppOnly}
             />
             <SettingRow

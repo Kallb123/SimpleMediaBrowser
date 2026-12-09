@@ -93,6 +93,7 @@ interface SettingsState {
   videoTrackPickerEnabled: boolean
   /** Offer a playback speed control in the in-app video player (off = always normal speed). */
   videoSpeedControlEnabled: boolean
+  videoExternalAppButtonEnabled: boolean
   /** In-app video playback speed (1 = normal), remembered across videos. */
   videoPlaybackRate: number
   videoAutoPlayNext: videoAutoPlayNextModes
@@ -133,6 +134,7 @@ const initialState: SettingsState = {
   videoShowProgressBar: true,
   videoTrackPickerEnabled: true,
   videoSpeedControlEnabled: true,
+  videoExternalAppButtonEnabled: true,
   videoPlaybackRate: 1,
   videoAutoPlayNext: 'prompt',
   showSidebarSort: false,
@@ -252,6 +254,9 @@ export const settingsSlice = createSlice({
     setVideoSpeedControlEnabled: (state, action: PayloadAction<boolean>) => {
       state.videoSpeedControlEnabled = action.payload;
     },
+    setVideoExternalAppButtonEnabled: (state, action: PayloadAction<boolean>) => {
+      state.videoExternalAppButtonEnabled = action.payload;
+    },
     setVideoPlaybackRate: (state, action: PayloadAction<number>) => {
       if (!Number.isFinite(action.payload)) return;
       state.videoPlaybackRate = Math.min(2, Math.max(0.5, action.payload));
@@ -268,7 +273,7 @@ export const settingsSlice = createSlice({
   },
 })
 
-export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout } = settingsSlice.actions;
+export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoExternalAppButtonEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout } = settingsSlice.actions;
 
 // Other code such as selectors can use the imported `RootState` type
 export const selectMediaSources = (state: RootState) => state.settingsReducer.mediaSources ?? [];
@@ -306,6 +311,7 @@ export const selectVideoAudioLanguage = (state: RootState): string | null => sta
 export const selectVideoShowProgressBar = (state: RootState): boolean => state.settingsReducer.videoShowProgressBar ?? true;
 export const selectVideoTrackPickerEnabled = (state: RootState): boolean => state.settingsReducer.videoTrackPickerEnabled ?? true;
 export const selectVideoSpeedControlEnabled = (state: RootState): boolean => state.settingsReducer.videoSpeedControlEnabled ?? true;
+export const selectVideoExternalAppButtonEnabled = (state: RootState): boolean => state.settingsReducer.videoExternalAppButtonEnabled ?? true;
 export const selectVideoPlaybackRate = (state: RootState): number => state.settingsReducer.videoPlaybackRate ?? 1;
 // A missing or stale/corrupt persisted value means the default ('prompt').
 export const selectVideoAutoPlayNext = (state: RootState): videoAutoPlayNextModes => {
