@@ -745,7 +745,7 @@ export default function AnalysisLabScreen() {
                                     r.probe ? `probe ${Math.round(r.probe.wallMs)} ms` : null,
                                     r.support ? `support ${Math.round(r.support.wallMs)} ms` : null,
                                     r.decodeTest?.audio ? `dec A ${r.decodeTest.audio.ok ? (r.decodeTest.audio.allZero ? 'silent' : `${fmtNum(r.decodeTest.audio.realtimeFactor)}×`) : 'FAIL'}` : null,
-                                    r.decodeTest?.video ? `dec V ${r.decodeTest.video.ok ? `${fmtNum(r.decodeTest.video.realtimeFactor)}×` : 'FAIL'}` : null,
+                                    r.decodeTest?.video ? `dec V ${r.decodeTest.video.ok ? `${fmtNum(r.decodeTest.video.realtimeFactor)}×` : r.decodeTest.video.inconclusive ? 'inconclusive' : 'FAIL'}` : null,
                                 ].filter(Boolean).join(' · ')}
                             </ThemedText>
                             {[r.decodeTest?.audio, r.decodeTest?.video].some(d => d && !d.ok && d.errorMessage) ? (

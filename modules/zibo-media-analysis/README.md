@@ -18,7 +18,7 @@ config plugin, autolinking picks the module up from `modules/` via `expo-module.
 | `deviceProfile()` | `Build`, `MediaCodecList(REGULAR_CODECS)` (decoders only), display HDR types, `AudioManager.getDevices`, `MediaLibraryInfo.VERSION`; `profileHash` = SHA-256 of fingerprint + decoder list + HDR types |
 | `probe(uri)` | Media3 `MetadataRetriever` on `MediaItem.fromUri(uri)`: the same `DefaultMediaSourceFactory` path ExoPlayer (expo-video) takes, 20 s timeout |
 | `checkSupport(uri, tracks)` | ExoPlayer's own renderers (`DefaultRenderersFactory.createRenderers`) and `RendererCapabilities.supportsFormat`, i.e. the check behind expo-video's `isSupported`. Run on real `Format`s (`live`) and on `Format`s rebuilt from the stored facts (`fromFacts`) |
-| `decodeTest(uri, opts)` | `MediaExtractorCompat` + `MediaCodec`: about 2 s of audio (peak, all-zero check) and about 1 s of video into an `ImageReader`, 10 s cap each |
+| `decodeTest(uri, opts)` | `MediaExtractorCompat` + `MediaCodec`: about 2 s of audio (peak, all-zero check) and about 1 s of video into a `PRIVATE`-format `ImageReader` (takes 10-bit output too), 10 s cap each. A video seek that lands more than 15 s before the start (no seek index) renders from where it landed; running out of time before reaching the start is `inconclusive`, not a failure |
 | `measureLoudness(uri, opts)` | Meter B: the same `MediaCodec` decoders -> float PCM -> vendored **libebur128** over JNI. Full track or sampled windows |
 | `measureLoudnessFfmpeg(uri, opts)` | Meter C: FFmpegKit `-af ebur128=peak=sample+true`. Only in builds with the FFmpeg flag, otherwise rejects `ERR_FFMPEG_UNAVAILABLE` |
 | `cancel()` | Cooperative: the running call rejects with `ERR_CANCELLED` at its next checkpoint |
