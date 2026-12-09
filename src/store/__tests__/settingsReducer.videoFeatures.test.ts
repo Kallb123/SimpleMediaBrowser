@@ -4,12 +4,14 @@ import reducer, {
   selectVideoPlaybackRate,
   selectVideoShowProgressBar,
   selectVideoSpeedControlEnabled,
+  selectVideoExternalAppButtonEnabled,
   selectVideoTrackPickerEnabled,
   setShowSidebarSort,
   setVideoAutoPlayNext,
   setVideoPlaybackRate,
   setVideoShowProgressBar,
   setVideoSpeedControlEnabled,
+  setVideoExternalAppButtonEnabled,
   setVideoTrackPickerEnabled,
 } from '../settingsReducer';
 import type { RootState } from '../store';
@@ -23,6 +25,8 @@ describe('settingsReducer video player features', () => {
     expect(s.videoShowProgressBar).toBe(true);
     expect(s.videoTrackPickerEnabled).toBe(true);
     expect(s.videoSpeedControlEnabled).toBe(true);
+    expect(s.videoExternalAppButtonEnabled).toBe(true);
+    expect(selectVideoExternalAppButtonEnabled(root(s))).toBe(true);
     expect(s.videoPlaybackRate).toBe(1);
     expect(s.videoAutoPlayNext).toBe('prompt');
     expect(selectVideoShowProgressBar(root(s))).toBe(true);
@@ -46,6 +50,11 @@ describe('settingsReducer video player features', () => {
     expect(selectVideoSpeedControlEnabled(root(s))).toBe(true);
     s = reducer(s, setVideoSpeedControlEnabled(false));
     expect(selectVideoSpeedControlEnabled(root(s))).toBe(false);
+    expect(selectVideoExternalAppButtonEnabled(root(s))).toBe(true);
+    s = reducer(s, setVideoExternalAppButtonEnabled(false));
+    expect(selectVideoExternalAppButtonEnabled(root(s))).toBe(false);
+    s = reducer(s, setVideoExternalAppButtonEnabled(true));
+    expect(selectVideoExternalAppButtonEnabled(root(s))).toBe(true);
     s = reducer(s, setShowSidebarSort(true));
     expect(selectShowSidebarSort(root(s))).toBe(true);
     s = reducer(s, setVideoShowProgressBar(true));
@@ -89,6 +98,7 @@ describe('settingsReducer video player features', () => {
     expect(selectVideoShowProgressBar(old)).toBe(true);
     expect(selectVideoTrackPickerEnabled(old)).toBe(true);
     expect(selectVideoSpeedControlEnabled(old)).toBe(true);
+    expect(selectVideoExternalAppButtonEnabled(old)).toBe(true);
     expect(selectVideoPlaybackRate(old)).toBe(1);
     expect(selectShowSidebarSort(old)).toBe(false);
   });

@@ -90,6 +90,7 @@ SimpleMediaBrowser/
     │   ├── Dropdown.tsx             # The app's one pick-one dropdown (Settings, Add folder, sidebar sort); follows its value
     │   ├── OptionSheet.tsx          # Small modal option list (player speed / sleep-timer pickers)
     │   ├── ResumePrompt.tsx         # Big Resume / Start over modal shown when tapping a part-watched video
+    │   ├── PlaybackProblemPrompt.tsx # Friendly "this video has a problem" card, an absolute-fill overlay inside the video player
     │   ├── VideoTrackPicker.tsx     # Subtitle / audio track sheet over the in-app video player
     │   ├── ui/                      # PosterBox, ListItem, WatchedBadge, Listen/WatchProgressBar (+ ProgressStrip), MediaItem, DirectoryLink, FileLink, AddMediaSource
     │   ├── ThemedText.tsx, ThemedView.tsx, ThemedTextInput.tsx  # Theme-aware primitives used by real app screens
@@ -1032,7 +1033,8 @@ episode or Personal video in `MediaBrowserScreen` runs `playVideoInApp`:
   (a change applies to the next video): `videoShowProgressBar` (`WatchProgressBar` renders
   nothing when off), `videoTrackPickerEnabled` (off: no CC button, and `useVideoTracks` does not
   apply the remembered languages, so the player keeps its default tracks),
-  `videoSpeedControlEnabled` and `videoAutoPlayNext` (below).
+  `videoSpeedControlEnabled`, `videoExternalAppButtonEnabled` (default on; an "open in another
+  app" corner button, see Errors) and `videoAutoPlayNext` (below).
 - **Playback speed.** With `videoSpeedControlEnabled`, a button next to "CC" shows the
   rate ("1×", "1.25×") and opens an `OptionSheet` of rates (0.5× plus the audiobook player's
   `PLAYBACK_RATES`). Choosing one sets `player.playbackRate` (pitch is preserved, expo-video's
@@ -1057,23 +1059,35 @@ episode or Personal video in `MediaBrowserScreen` runs `playVideoInApp`:
   non-`unavailable` videos): natural order of `sortTitle` override else display title, skipping
   hidden ones, null after the last; the result carries `isPersonal`, so playing next dispatches
   `setPersonalLastOpened` instead, and bedtime-locking Personal (rather than TV) cancels the chain.
-- **Errors.** Three problems cover the video with an overlay (the screen's `Problem` state);
-  each offers "Open in external player" (`openMediaInExternalApp`, then closes the screen; it
-  does not mark the file watched) and "Close". An `error` always replaces the other two.
-  - `error`: a `statusChange` to `error` is logged and shows "This file could not be played."
-    with just those two buttons.
+- **Errors.** Problems cover the video with `PlaybackProblemPrompt` (the screen's `Problem`
+  state, described per kind by `describeProblem`): an absolute-fill overlay (not a `Modal`, so
+  Android back still closes the player) styled like `ResumePrompt`: a large icon, a friendly
+  heading and message, the video title, a big filled "Open in another app" button
+  (`openMediaInExternalApp`, then closes the screen; it does not mark the file watched), an
+  outlined dismiss button where the kind has one (side by side in landscape), and a small
+  low-emphasis "Close". A backdrop tap does nothing. The hand-off log line includes the problem
+  kind. An `error` always replaces the others.
+  - `manual`: not a failure. With `videoExternalAppButtonEnabled`, a corner button (before the
+    speed and CC buttons) asks "Open in another app?" so a stray tap does not leave the video.
+    It remembers whether to resume afterwards (`player.playing`, or true if not yet
+    `readyToPlay`), sets the hold ref (so a late `readyToPlay` does not call `play()`), pauses,
+    and sets `manual` (it does nothing while a real problem is showing). "Keep watching" clears the hold and
+    plays again if it should; `onReady` leaves `manual` alone, and an `error` or `unsupported`
+    arriving meanwhile replaces it.
+  - `error`: a `statusChange` to `error` is logged and shows "This video won't play here"
+    with no dismiss button.
   - `unsupported`: ExoPlayer skips a video track the device cannot decode (e.g. HEVC 10-bit,
     some MPEG-2/VC-1) without raising an error, so the sound would play over a black screen.
     On the first `sourceLoad` (or `player.availableVideoTracks` if the player was already
     ready when the screen subscribed), `unsupportedVideoTrack` (`VideoPlayback.ts`) checks
     whether every track has `isSupported === false`; `isSupported` is Android-only, so only an
     explicit `false` counts. The player is paused and a ref keeps the ready handler from
-    calling `play()` (it still seeks to `startAt`). The overlay adds "Play anyway", which
+    calling `play()` (it still seeks to `startAt`). The prompt adds "Play anyway", which
     dismisses it and plays the sound only. An unsupported *audio* codec (a silent video) is not
     detected: expo-video's `AudioTrack` has no support flag.
   - `slow`: a `LOAD_TIMEOUT_MS` (30 s) timer starts when the screen mounts and is cleared by the
-    first `readyToPlay` or an `error`. If it fires first, "This file is taking a long time to
-    load." appears with "Keep waiting" (dismisses it; the timer is not re-armed). If the video
+    first `readyToPlay` or an `error`. If it fires first, "This video is taking a while"
+    appears with "Keep waiting" (dismisses it; the timer is not re-armed). If the video
     becomes ready while it is showing, it is cleared and playback starts normally.
 - **Progress and watched** (`VideoProgressTracker.ts`, created by the screen once the player
   exists; reaches Redux only through `librarySink`). Resume points go to

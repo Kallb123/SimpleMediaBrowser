@@ -180,15 +180,17 @@ describe('video feature and sidebar sort settings', () => {
   const settings = () => mockStore.getState().settingsReducer;
 
   it('imports the video feature toggles, ignoring non-booleans', async () => {
-    await importFile({ settings: { videoShowProgressBar: false, videoTrackPickerEnabled: false, videoSpeedControlEnabled: false, showSidebarSort: true } });
+    await importFile({ settings: { videoShowProgressBar: false, videoTrackPickerEnabled: false, videoSpeedControlEnabled: false, videoExternalAppButtonEnabled: false, showSidebarSort: true } });
     expect(settings().videoShowProgressBar).toBe(false);
     expect(settings().videoTrackPickerEnabled).toBe(false);
     expect(settings().videoSpeedControlEnabled).toBe(false);
+    expect(settings().videoExternalAppButtonEnabled).toBe(false);
     expect(settings().showSidebarSort).toBe(true);
-    await importFile({ settings: { videoShowProgressBar: 'true', videoTrackPickerEnabled: 1, videoSpeedControlEnabled: null, showSidebarSort: 'no' } });
+    await importFile({ settings: { videoShowProgressBar: 'true', videoTrackPickerEnabled: 1, videoSpeedControlEnabled: null, videoExternalAppButtonEnabled: 'yes', showSidebarSort: 'no' } });
     expect(settings().videoShowProgressBar).toBe(false);
     expect(settings().videoTrackPickerEnabled).toBe(false);
     expect(settings().videoSpeedControlEnabled).toBe(false);
+    expect(settings().videoExternalAppButtonEnabled).toBe(false);
     expect(settings().showSidebarSort).toBe(true);
   });
 
@@ -311,6 +313,7 @@ describe('video feature and sidebar sort settings', () => {
         videoShowProgressBar: false,
         videoTrackPickerEnabled: false,
         videoSpeedControlEnabled: false,
+        videoExternalAppButtonEnabled: false,
         videoPlaybackRate: 1.25,
         videoAutoPlayNext: 'countdown',
       },
@@ -323,6 +326,7 @@ describe('video feature and sidebar sort settings', () => {
       videoShowProgressBar: false,
       videoTrackPickerEnabled: false,
       videoSpeedControlEnabled: false,
+      videoExternalAppButtonEnabled: false,
       videoPlaybackRate: 1.25,
       videoAutoPlayNext: 'countdown',
     });
@@ -335,6 +339,7 @@ describe('video feature and sidebar sort settings', () => {
         videoShowProgressBar: true,
         videoTrackPickerEnabled: true,
         videoSpeedControlEnabled: true,
+        videoExternalAppButtonEnabled: true,
         videoPlaybackRate: 1,
         videoAutoPlayNext: 'off',
       },
