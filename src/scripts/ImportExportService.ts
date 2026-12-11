@@ -17,11 +17,14 @@ import {
     mergeWatched,
     mergeListenProgress,
     mergeWatchProgress,
+    mergeImportedAnalysis,
     updateShowMetadata,
     updateMovieMetadata,
     updateSeasonEpisodeMetadata,
 } from '@/store/libraryReducer';
 import type { IMediaOverride, IMediaShow, IListenProgress, IWatchProgress } from '@/store/libraryReducer';
+import { isLoudnessEntry, isMediaProbe } from '@/scripts/libraryAnalysis';
+import type { LoudnessMap, ProbeMap } from '@/scripts/libraryAnalysis';
 import {
     setDataSource,
     setMediaStructure,
@@ -196,6 +199,11 @@ export interface JsonExportOptions {
     includeWatched: boolean;
     /** Include matched metadata IDs and episode names from enrichment. */
     includeMatches: boolean;
+    /**
+     * Include library analysis facts (file probes) and loudness measurements. This device's
+     * playback verdicts are never exported: another device recomputes them from the facts.
+     */
+    includeAnalysis?: boolean;
 }
 
 // Internal shape of the exported JSON file
@@ -223,6 +231,10 @@ interface SmbExportJson {
     listenProgress?: Record<string, IListenProgress>;
     /** In-app video resume points: file `parsedPath` → where watching stopped. */
     watchProgress?: Record<string, IWatchProgress>;
+    /** Library analysis: file `parsedPath` → probe facts. */
+    probes?: ProbeMap;
+    /** Library analysis: item key → loudness. */
+    loudness?: LoudnessMap;
     matches?: {
         shows: Record<string, ShowMatchExport>;
         movies: MovieMatchExport[];
@@ -293,6 +305,13 @@ export async function exportJson(options: JsonExportOptions): Promise<void> {
         payload.watched = { ...state.libraryReducer.watched };
         payload.listenProgress = { ...state.libraryReducer.listenProgress };
         payload.watchProgress = { ...state.libraryReducer.watchProgress };
+    }
+
+    if (options.includeAnalysis) {
+        // Left out when empty, so an import doesn't report an "analysis" section that holds nothing.
+        const { probes, loudness } = state.libraryReducer;
+        if (Object.keys(probes).length > 0) payload.probes = { ...probes };
+        if (Object.keys(loudness).length > 0) payload.loudness = { ...loudness };
     }
 
     if (options.includeMatches) {
@@ -470,6 +489,22 @@ export async function importJson(): Promise<{ applied: string[] }> {
         }
         store.dispatch(mergeWatchProgress(incoming));
         applied.push('watchProgress');
+    }
+
+    const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+    if (isMap(data.probes) || isMap(data.loudness)) {
+        // Merged (the newer probe / measurement wins); malformed entries are skipped. Playback
+        // checks are not in exports: this device recomputes them from the imported facts.
+        const probes: ProbeMap = {};
+        for (const [key, probe] of Object.entries(isMap(data.probes) ? data.probes : {})) {
+            if (isMediaProbe(probe)) probes[key] = probe;
+        }
+        const loudness: LoudnessMap = {};
+        for (const [key, entry] of Object.entries(isMap(data.loudness) ? data.loudness : {})) {
+            if (isLoudnessEntry(entry)) loudness[key] = entry;
+        }
+        store.dispatch(mergeImportedAnalysis({ probes, loudness }));
+        applied.push('analysis');
     }
 
     if (data.matches && typeof data.matches === 'object') {

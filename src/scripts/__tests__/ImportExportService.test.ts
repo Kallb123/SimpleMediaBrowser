@@ -54,7 +54,7 @@ const currentWatch = () => mockStore.getState().libraryReducer.watchProgress;
 
 describe('importJson listenProgress', () => {
   beforeEach(() => {
-    mockStore.dispatch(hydrateLibrary({ mediaLibrary: {}, movies: [], audiobooks: [], personal: [], personalFolderPosters: {}, mediaOverrides: {}, thumbnails: {}, watched: {}, listenProgress: {}, watchProgress: {}, fileDurations: {} }));
+    mockStore.dispatch(hydrateLibrary({ mediaLibrary: {}, movies: [], audiobooks: [], personal: [], personalFolderPosters: {}, mediaOverrides: {}, thumbnails: {}, watched: {}, listenProgress: {}, watchProgress: {}, fileDurations: {}, probes: {}, playbackChecks: {}, loudness: {} }));
     mockStore.dispatch(setListenProgress({ folderKey: 'existing', progress: progress(500, 99) }));
     mockStore.dispatch(setWatchProgress({ key: 'm/existing.mkv', progress: watchProgress(500, 99) }));
   });
@@ -354,5 +354,73 @@ describe('video feature and sidebar sort settings', () => {
       videoPlaybackRate: 1.25,
       videoAutoPlayNext: 'countdown',
     });
+  });
+});
+
+describe('library analysis export / import', () => {
+  const probe = (probedAt: number, fingerprint = '100:1') => ({
+    fingerprint,
+    probedAt,
+    container: 'video/x-matroska',
+    tracks: [{ index: 0, kind: 'audio', kindIndex: 0, mimeType: 'audio/ac3', isDefault: true, isForced: false }],
+  });
+  const loud = (measuredAt: number, lufs = -23) => ({ lufs, peakDbfs: -1, spreadLu: 1, mode: 'sampled', track: 0, fingerprint: '100:1', measuredAt });
+  const check = { deviceProfile: 'dev-a', checkedAt: 1, support: { 0: 'unsupported-subtype' } };
+  const lib = () => mockStore.getState().libraryReducer;
+  const EMPTY = { mediaLibrary: {}, movies: [], audiobooks: [], personal: [], personalFolderPosters: {}, mediaOverrides: {}, thumbnails: {}, watched: {}, listenProgress: {}, watchProgress: {}, fileDurations: {}, probes: {}, playbackChecks: {}, loudness: {} };
+
+  beforeEach(() => {
+    mockStore.dispatch(hydrateLibrary({ ...EMPTY, probes: { 'm/a.mkv': probe(10) } as any, playbackChecks: { 'm/a.mkv': check } as any, loudness: { 'movie:m/a.mkv': loud(10) } as any }));
+  });
+
+  it('exports probes and loudness but never playback checks, and only when asked', async () => {
+    await exportJson({ includeSettings: false, includeOverrides: false, includeWatched: false, includeMatches: false, includeAnalysis: true });
+    const exported = JSON.parse(mockWritten);
+    expect(exported.probes).toEqual({ 'm/a.mkv': probe(10) });
+    expect(exported.loudness).toEqual({ 'movie:m/a.mkv': loud(10) });
+    expect(exported).not.toHaveProperty('playbackChecks');
+
+    await exportJson({ includeSettings: true, includeOverrides: false, includeWatched: false, includeMatches: false });
+    expect(JSON.parse(mockWritten)).not.toHaveProperty('probes');
+  });
+
+  it('round-trips onto another device: facts come back, checks do not', async () => {
+    await exportJson({ includeSettings: false, includeOverrides: false, includeWatched: false, includeMatches: false, includeAnalysis: true });
+    const file = JSON.parse(mockWritten);
+    mockStore.dispatch(hydrateLibrary(EMPTY));
+    mockFileText = JSON.stringify(file);
+    const { applied } = await importJson();
+    expect(applied).toContain('analysis');
+    expect(lib().probes).toEqual({ 'm/a.mkv': probe(10) });
+    expect(lib().loudness).toEqual({ 'movie:m/a.mkv': loud(10) });
+    expect(lib().playbackChecks).toEqual({});
+  });
+
+  it('keeps the newer entry per key, and drops the check of a file whose newer probe has another fingerprint', async () => {
+    await importFile({
+      probes: { 'm/a.mkv': probe(20, '200:2'), 'm/b.mkv': probe(5) },
+      loudness: { 'movie:m/a.mkv': loud(5, -30) },
+    });
+    expect(lib().probes['m/a.mkv']).toEqual(probe(20, '200:2'));
+    expect(lib().probes['m/b.mkv']).toEqual(probe(5));
+    expect(lib().playbackChecks).toEqual({});
+    expect(lib().loudness['movie:m/a.mkv'].lufs).toBe(-23);
+
+    mockStore.dispatch(hydrateLibrary({ ...EMPTY, probes: { 'm/a.mkv': probe(10) } as any, playbackChecks: { 'm/a.mkv': check } as any }));
+    await importFile({ probes: { 'm/a.mkv': probe(5, '200:2') } });
+    expect(lib().probes['m/a.mkv']).toEqual(probe(10));
+    expect(lib().playbackChecks['m/a.mkv']).toEqual(check);
+  });
+
+  it('skips malformed entries and ignores a file without the sections', async () => {
+    await importFile({
+      probes: { good: probe(30), noTracks: { fingerprint: '', probedAt: 1 }, badError: { ...probe(30), error: 'timeout' }, nul: null },
+      loudness: { bad: { lufs: 'loud' }, alsoBad: { ...loud(30), mode: 'guess' } },
+    });
+    expect(Object.keys(lib().probes).sort()).toEqual(['good', 'm/a.mkv']);
+    expect(Object.keys(lib().loudness)).toEqual(['movie:m/a.mkv']);
+
+    const { applied } = await importFile({ watched: {} });
+    expect(applied).not.toContain('analysis');
   });
 });

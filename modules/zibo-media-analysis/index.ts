@@ -1,7 +1,7 @@
 /**
  * zibo-media-analysis: the local Expo module behind library analysis (docs/library-analysis-plan.md).
  *
- * M1 surface: `probe`, `checkSupport` (stored facts only, no file I/O), `decodeTest`,
+ * M1 surface: `probe`, `fileStat` (M2), `checkSupport` (stored facts only, no file I/O), `decodeTest`,
  * `deviceProfile` and `cancel` are the production API the analysis service (M3) builds on. The
  * rest (`checkSupportLive`, both loudness meters, `setKeepScreenOn`) is there for the Analysis lab
  * screen (src/app/analysislab.tsx); `measureLoudness` becomes production in M5.
@@ -93,6 +93,12 @@ export interface ProbeTrack {
   bitrate?: number;
 }
 
+/** `fileStat(uri)`: the parts of the stored fingerprint. Either is absent when the provider doesn't say. */
+export interface FileStat {
+  sizeBytes?: number;
+  lastModifiedMs?: number;
+}
+
 export type ProbeError = 'unreadable' | 'unsupported-container' | 'timeout' | 'other';
 
 export interface ProbeResult {
@@ -103,6 +109,10 @@ export interface ProbeResult {
   container?: string;
   durationSeconds?: number;
   tracks: ProbeTrack[];
+  /** File size in bytes, when the provider reports it (also on a failed probe). */
+  sizeBytes?: number;
+  /** Last-modified time (ms since the epoch), when the provider reports it (also on a failed probe). */
+  lastModifiedMs?: number;
   /** Wall time the probe took, milliseconds. */
   wallMs: number;
 }
@@ -259,6 +269,8 @@ export interface LoudnessResult {
 interface ZiboMediaAnalysisNative {
   deviceProfile(): Promise<DeviceProfile>;
   probe(contentUri: string): Promise<ProbeResult>;
+  /** Size and last-modified time only (one provider query), to tell whether a stored probe is still current. */
+  fileStat(contentUri: string): Promise<FileStat>;
   /** Media3's verdict per track from the stored facts. No file I/O, so it can rerun over the whole library when the device changes. */
   checkSupport(tracks: ProbeTrack[]): Promise<CheckSupportFactsResult>;
   /** Lab only: the verdicts from a fresh extraction of the file (`live`) next to `checkSupport`'s (`fromFacts`). */

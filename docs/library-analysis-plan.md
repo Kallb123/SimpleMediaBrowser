@@ -613,6 +613,23 @@ export/import of the portable parts.
 **Exit:** Jest: survives restart, rescan and export/import; checks are dropped on a
 `deviceProfile` mismatch.
 
+*Status (2026-12-11):* done. Differences from §9, all deliberate:
+
+- The types and pure helpers live in `src/scripts/libraryAnalysis.ts`, not in
+  `libraryReducer.ts`, so the service and tests can use them without the store.
+- `IPlaybackCheck.support` stores Media3's `FormatSupport` per track rather than a boolean, because
+  M1 showed the playable rule depends on the track kind (`isTrackPlayable`).
+- Sidecar subtitles are stored on the scanned object (`IMediaObject.sidecarSubtitles`), since they
+  come from the scan's directory listing and are rebuilt by every scan. A subtitle file counts when
+  it is named after the video (`Film.en.srt`), or when the video is the only one in its folder.
+- The fingerprint comes from the native side: `probe` now returns `sizeBytes` / `lastModifiedMs`,
+  and a new `fileStat(uri)` returns just those (one provider query) so M3 can tell a changed file
+  without re-probing it. A scan cannot fingerprint files itself (a SAF listing has no sizes), so
+  "rescan carry-over" keeps every entry whose file or item is still in the library (including
+  unavailable ones) and drops the rest; a changed file is caught by its fingerprint when the service
+  next looks at it.
+- Export/import is a "Library analysis" switch in the JSON backup; imports merge, newer entry wins.
+
 ### M3 — Analysis service and settings
 
 `LibraryAnalysisService` (§3.4) with probe → check → decode-test stages,

@@ -79,7 +79,7 @@ describe('pickPersistedLibrary', () => {
       scanProgress: { phase: 'scanning' },
       scanList: ['x'],
     });
-    expect(Object.keys(picked).sort()).toEqual(['audiobooks', 'listenProgress', 'mediaLibrary', 'mediaOverrides', 'movies', 'personal', 'personalFolderPosters', 'thumbnails', 'watchProgress', 'watched', 'fileDurations'].sort());
+    expect(Object.keys(picked).sort()).toEqual(['audiobooks', 'listenProgress', 'mediaLibrary', 'mediaOverrides', 'movies', 'personal', 'personalFolderPosters', 'thumbnails', 'watchProgress', 'watched', 'fileDurations', 'probes', 'playbackChecks', 'loudness'].sort());
   });
 
   it('defaults missing fields to empty', () => {
@@ -180,7 +180,7 @@ describe('LibraryStore', () => {
       expect(batch.version).toBe(String(LIBRARY_STORE_VERSION));
       expect(batch.clearShows).toBe(true);
       expect(names(batch)).toEqual(Object.keys(lib.mediaLibrary));
-      expect(batch.putKv.map(k => k.key).sort()).toEqual(['audiobooks', 'listenProgress', 'mediaOverrides', 'movies', 'personal', 'personalFolderPosters', 'thumbnails', 'watchProgress', 'watched', 'fileDurations'].sort());
+      expect(batch.putKv.map(k => k.key).sort()).toEqual(['audiobooks', 'listenProgress', 'mediaOverrides', 'movies', 'personal', 'personalFolderPosters', 'thumbnails', 'watchProgress', 'watched', 'fileDurations', 'probes', 'playbackChecks', 'loudness'].sort());
     });
 
     it('writeAll replaces previous contents', async () => {
@@ -293,6 +293,40 @@ describe('LibraryStore', () => {
       db.clearBatches();
       await store.flush();
       expect(db.batches[0].putKv.map(k => k.key)).toEqual(['fileDurations']);
+      stop();
+    });
+
+    it('loads a store written before library analysis as having none, and adds the rows on the next save', async () => {
+      await new LibraryStore(db).writeAll(makeLibrary());
+      for (const key of ['probes', 'playbackChecks', 'loudness']) db.kv.delete(key);
+
+      const store = new LibraryStore(db);
+      const loaded = (await store.load())!;
+      expect(loaded.probes).toEqual({});
+      expect(loaded.playbackChecks).toEqual({});
+      expect(loaded.loudness).toEqual({});
+      const stop = store.startAutoSave(makeSource(loaded), appState);
+      db.clearBatches();
+      await store.flush();
+      expect(db.batches[0].putKv.map(k => k.key).sort()).toEqual(['loudness', 'playbackChecks', 'probes']);
+      stop();
+    });
+
+    it('survives a restart with probes, checks and loudness intact, and writes only the changed row', async () => {
+      const lib = makeLibrary();
+      await new LibraryStore(db).writeAll(lib);
+      const store = new LibraryStore(db);
+      const loaded = (await store.load())!;
+      expect(loaded.probes).toEqual(lib.probes);
+      expect(loaded.playbackChecks).toEqual(lib.playbackChecks);
+      expect(loaded.loudness).toEqual(lib.loudness);
+
+      const source = makeSource(loaded);
+      const stop = store.startAutoSave(source, appState);
+      db.clearBatches();
+      source.set({ ...loaded, playbackChecks: {} });
+      await store.flush();
+      expect(db.batches[0].putKv.map(k => k.key)).toEqual(['playbackChecks']);
       stop();
     });
 

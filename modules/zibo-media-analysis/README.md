@@ -3,7 +3,7 @@
 Local Expo module (Android only, Kotlin) behind **library analysis**: probe a media file, ask
 Media3 whether this device can play each track, run a short real decode, and measure loudness.
 It started as the **M0 feasibility spike** of `docs/library-analysis-plan.md` for the Analysis lab
-screen (`src/app/analysislab.tsx`). Since **M1**, `probe`, `checkSupport` (facts only),
+screen (`src/app/analysislab.tsx`). Since **M1**, `probe`, `fileStat`, `checkSupport` (facts only),
 `decodeTest`, `deviceProfile` and `cancel` are the production API the analysis service builds on;
 `checkSupportLive`, the loudness meters and `setKeepScreenOn` serve the lab (the ebur128 meter
 becomes production in M5). The TypeScript contract is `index.ts`; it returns `null` from
@@ -19,6 +19,7 @@ config plugin, autolinking picks the module up from `modules/` via `expo-module.
 |---|---|
 | `deviceProfile()` | `Build`, `MediaCodecList(REGULAR_CODECS)` (decoders only), display HDR types, `AudioManager.getDevices`, `MediaLibraryInfo.VERSION`; `profileHash` = SHA-256 of fingerprint + decoder list + HDR types |
 | `probe(uri)` | Media3 `MetadataRetriever` on `MediaItem.fromUri(uri)`: the same `DefaultMediaSourceFactory` path ExoPlayer (expo-video) takes, 20 s timeout |
+| `fileStat(uri)` | Size (`OpenableColumns.SIZE`) and last-modified time (`DocumentsContract.Document.COLUMN_LAST_MODIFIED`) in one provider query, or `java.io.File` for file://. `probe` returns the same two fields. They make up the stored fingerprint (M2) |
 | `checkSupport(tracks)` | ExoPlayer's own renderers (`DefaultRenderersFactory.createRenderers`) and `RendererCapabilities.supportsFormat`, i.e. the check behind expo-video's `isSupported`, on `Format`s rebuilt from the stored `ProbeTrack` facts. No file I/O |
 | `checkSupportLive(uri, tracks)` | Lab only: the same check on the real `Format`s of a fresh extraction (`live`) next to the facts-only verdicts (`fromFacts`), so the lab can spot a fact the rebuild is missing |
 | `decodeTest(uri, opts)` | `MediaExtractorCompat` + `MediaCodec`: about 2 s of audio (peak, all-zero check) and about 1 s of video into a `PRIVATE`-format `ImageReader` (takes 10-bit output too), 10 s cap each. A video seek that lands more than 15 s before the start (no seek index) renders from where it landed; running out of time before reaching the start is `inconclusive`, not a failure. A codec the system takes back mid-test (`ERROR_RECLAIMED`) is reported as `reclaimed`, also not a failure |

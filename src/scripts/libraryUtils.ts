@@ -82,6 +82,13 @@ export interface IMediaObject {
      * source is reachable again.
      */
     unavailable?: boolean;
+    /**
+     * Subtitle files (`.srt`, `.ass`, ...) found next to this video by the scan, by filename
+     * (see {@link sidecarSubtitleNames}). Absent when there are none. The in-app player shows
+     * embedded tracks only, so library analysis reports these as ignored (plan §5.2). Rebuilt by
+     * every scan, like the rest of the scanned object.
+     */
+    sidecarSubtitles?: string[];
 }
 
 export const VIDEO_EXTENSIONS = new Set([
@@ -105,11 +112,35 @@ export const AUDIO_EXTENSIONS = new Set([
  * side-car files that live alongside video files.
  */
 export const NON_DIRECTORY_EXTENSIONS = new Set([
-    '.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx', // subtitles
+    '.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx', '.sup', // subtitles
     '.nfo', '.xml', '.json', '.txt', '.md',          // metadata / text
     '.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tbn', // images
     '.mp3', '.aac', '.flac', '.ogg', '.wav', '.m4a', // audio-only
 ]);
+
+/** Extensions of subtitle files a player may load from beside a video. */
+export const SUBTITLE_EXTENSIONS = new Set(['.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx', '.sup', '.smi', '.ttml', '.dfxp']);
+
+function extensionOf(filename: string): string {
+    const dot = filename.lastIndexOf('.');
+    return dot === -1 ? '' : filename.substring(dot).toLowerCase();
+}
+
+/**
+ * Subtitle files among `siblingNames` that belong to the video `videoFilename`: the ones named
+ * after it (`Film.srt`, `Film.en.srt`, `Film.en.forced.ass`, compared case-insensitively), and,
+ * when the video is the only one in its folder, every subtitle file there (`English.srt` in a
+ * film's own folder). In listing order; [] when none.
+ */
+export function sidecarSubtitleNames(videoFilename: string, siblingNames: readonly string[]): string[] {
+    const ext = extensionOf(videoFilename);
+    const prefix = `${(ext ? videoFilename.slice(0, -ext.length) : videoFilename).toLowerCase()}.`;
+    const onlyVideo = siblingNames.filter((n) => VIDEO_EXTENSIONS.has(extensionOf(n))).length <= 1;
+    return siblingNames.filter((name) => {
+        if (name.charAt(0) === '.' || !SUBTITLE_EXTENSIONS.has(extensionOf(name))) return false;
+        return onlyVideo || name.toLowerCase().startsWith(prefix);
+    });
+}
 
 export interface ParsedMetadata {
     /** Canonical (normalized) show name, used as the Redux library key. */

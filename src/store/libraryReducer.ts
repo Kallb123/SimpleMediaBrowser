@@ -7,6 +7,8 @@ import type { IMediaObject, dataSources } from '@/scripts/libraryUtils';
 import type { IPersonalVideo } from '@/scripts/personalLibrary';
 // Type-only: LibraryStore imports types from this module, so a value import would be a cycle.
 import type { PersistedLibrary } from '@/scripts/LibraryStore';
+import { analysisKeysInLibrary, retainKeys } from '@/scripts/libraryAnalysis';
+import type { IPlaybackCheck, LoudnessMap, PlaybackCheckMap, ProbeMap } from '@/scripts/libraryAnalysis';
 
 /** User-supplied overrides for a media item (show, movie, or episode). */
 export interface IMediaOverride {
@@ -251,6 +253,15 @@ export interface LibraryState {
    * files that no longer exist are harmless. Unlike `watchProgress` it is kept once watched.
    */
   fileDurations: { [parsedPath: string]: number };
+  /**
+   * Library analysis facts per file (`parsedPath`, see `scripts/libraryAnalysis.ts`). Beside the
+   * scanned objects so rescans keep them; a scan drops the entries of files no longer in the library.
+   */
+  probes: ProbeMap;
+  /** This device's playback verdicts per file (`parsedPath`). Never exported; dropped on a device change. */
+  playbackChecks: PlaybackCheckMap;
+  /** Loudness per playable item, keyed like `mediaOverrides` (M5). */
+  loudness: LoudnessMap;
 }
 
 // Define the initial state using that type
@@ -266,6 +277,9 @@ const initialState: LibraryState = {
   listenProgress: {},
   watchProgress: {},
   fileDurations: {},
+  probes: {},
+  playbackChecks: {},
+  loudness: {},
 }
 
 export const settingsSlice = createSlice({
@@ -290,6 +304,9 @@ export const settingsSlice = createSlice({
       state.listenProgress = action.payload.listenProgress ?? {};
       state.watchProgress = action.payload.watchProgress ?? {};
       state.fileDurations = action.payload.fileDurations ?? {};
+      state.probes = action.payload.probes ?? {};
+      state.playbackChecks = action.payload.playbackChecks ?? {};
+      state.loudness = action.payload.loudness ?? {};
     },
     setMediaLibrary: (state, action: PayloadAction<IMediaLibrary>) => {
       state.mediaLibrary = action.payload;
@@ -496,6 +513,62 @@ export const settingsSlice = createSlice({
         if (!Number.isFinite(seconds) || seconds <= 0) continue;
         if (state.fileDurations[key] !== seconds) state.fileDurations[key] = seconds;
       }
+    },
+    /**
+     * Stores probe results (batched). A probe whose fingerprint differs from the stored one means the
+     * file changed, so that file's playback check is dropped too (it judged the old tracks).
+     */
+    setProbes: (state, action: PayloadAction<ProbeMap>) => {
+      for (const [key, probe] of Object.entries(action.payload)) {
+        const previous = state.probes[key];
+        if (previous && previous.fingerprint !== probe.fingerprint) delete state.playbackChecks[key];
+        state.probes[key] = probe;
+      }
+    },
+    /** Stores playback checks (batched). */
+    setPlaybackChecks: (state, action: PayloadAction<PlaybackCheckMap>) => {
+      Object.assign(state.playbackChecks, action.payload);
+    },
+    /** Stores loudness measurements (batched). */
+    setLoudnessEntries: (state, action: PayloadAction<LoudnessMap>) => {
+      Object.assign(state.loudness, action.payload);
+    },
+    /** Drops the playback checks made under any other device profile (a new device, an OS update). */
+    retainPlaybackChecksFor: (state, action: PayloadAction<string>) => {
+      state.playbackChecks = retainKeys(state.playbackChecks, (_key, check: IPlaybackCheck) => check.deviceProfile === action.payload);
+    },
+    /**
+     * Drops analysis data of files and items no longer in the library. FileScanner dispatches it
+     * after a completed scan, once the new library is in place; items carried forward as
+     * `unavailable` are still in it, so their data is kept. Untouched maps keep their identity.
+     */
+    pruneLibraryAnalysis: (state) => {
+      const { filePaths, itemKeys } = analysisKeysInLibrary(state);
+      state.probes = retainKeys(state.probes, (key) => filePaths.has(key));
+      state.playbackChecks = retainKeys(state.playbackChecks, (key) => filePaths.has(key));
+      state.loudness = retainKeys(state.loudness, (key) => itemKeys.has(key));
+    },
+    /**
+     * Folds imported analysis facts in, keeping the newer entry per key (`probedAt` /
+     * `measuredAt`). Playback checks are never imported: they belong to the device that made them.
+     */
+    mergeImportedAnalysis: (state, action: PayloadAction<{ probes?: ProbeMap; loudness?: LoudnessMap }>) => {
+      for (const [key, probe] of Object.entries(action.payload.probes ?? {})) {
+        const existing = state.probes[key];
+        if (existing && existing.probedAt >= probe.probedAt) continue;
+        if (existing && existing.fingerprint !== probe.fingerprint) delete state.playbackChecks[key];
+        state.probes[key] = probe;
+      }
+      for (const [key, entry] of Object.entries(action.payload.loudness ?? {})) {
+        const existing = state.loudness[key];
+        if (!existing || entry.measuredAt > existing.measuredAt) state.loudness[key] = entry;
+      }
+    },
+    /** "Clear analysis data": forgets every probe, check and measurement. */
+    clearLibraryAnalysis: (state) => {
+      state.probes = {};
+      state.playbackChecks = {};
+      state.loudness = {};
     },
     clearShowMetadata: (state, action: PayloadAction<string>) => {
       const show = state.mediaLibrary[action.payload];
@@ -780,7 +853,7 @@ export const settingsSlice = createSlice({
   },
 })
 
-export const { hydrateLibrary, setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, updatePersonalMetadata, clearPersonalMetadata, setPersonalLastOpened, appendAudiobookBatch, setAudiobookPoster, updateAudiobookMetadata, clearAudiobookMetadata, setThumbnail, clearThumbnails, updateShowMetadata, updateMovieMetadata, setMediaOverride, clearMediaOverride, markWatched, markUnwatched, mergeWatched, setListenProgress, clearListenProgress, mergeListenProgress, setWatchProgress, clearWatchProgress, mergeWatchProgress, setFileDurations, clearShowMetadata, clearMovieMetadata, clearEpisodeMetadata, setEpisodeLastOpened, setMovieLastOpened, setAudiobookLastOpened, clearLibraryAndMovies, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster, mergeDuplicateShows, clearPosterOverrides, clearTvdbPosterOverrides, clearAllOverrides, updateSeasonEpisodeMetadata, clearShowEpisodeMetadata } = settingsSlice.actions;
+export const { hydrateLibrary, setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, updatePersonalMetadata, clearPersonalMetadata, setPersonalLastOpened, appendAudiobookBatch, setAudiobookPoster, updateAudiobookMetadata, clearAudiobookMetadata, setThumbnail, clearThumbnails, updateShowMetadata, updateMovieMetadata, setMediaOverride, clearMediaOverride, markWatched, markUnwatched, mergeWatched, setListenProgress, clearListenProgress, mergeListenProgress, setWatchProgress, clearWatchProgress, mergeWatchProgress, setFileDurations, setProbes, setPlaybackChecks, setLoudnessEntries, retainPlaybackChecksFor, pruneLibraryAnalysis, mergeImportedAnalysis, clearLibraryAnalysis, clearShowMetadata, clearMovieMetadata, clearEpisodeMetadata, setEpisodeLastOpened, setMovieLastOpened, setAudiobookLastOpened, clearLibraryAndMovies, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster, mergeDuplicateShows, clearPosterOverrides, clearTvdbPosterOverrides, clearAllOverrides, updateSeasonEpisodeMetadata, clearShowEpisodeMetadata } = settingsSlice.actions;
 
 // Other code such as selectors can use the imported `RootState` type
 export const selectMediaLibrary = (state: RootState) => state.libraryReducer.mediaLibrary;
@@ -794,6 +867,18 @@ export const selectWatched = (state: RootState) => state.libraryReducer.watched;
 export const selectListenProgress = (state: RootState) => state.libraryReducer.listenProgress;
 export const selectFileDurations = (state: RootState) => state.libraryReducer.fileDurations;
 export const selectWatchProgress = (state: RootState) => state.libraryReducer.watchProgress;
+export const selectProbes = (state: RootState) => state.libraryReducer.probes ?? {};
+export const selectPlaybackChecks = (state: RootState) => state.libraryReducer.playbackChecks ?? {};
+export const selectLoudness = (state: RootState) => state.libraryReducer.loudness ?? {};
+/** Stored facts for one file (`parsedPath`). */
+export const selectProbe = (state: RootState, parsedPath: string) => selectProbes(state)[parsedPath];
+/** This device's verdicts for one file, or undefined when there are none or they were made under another profile. */
+export const selectPlaybackCheck = (state: RootState, parsedPath: string, deviceProfile: string) => {
+  const check = selectPlaybackChecks(state)[parsedPath];
+  return check && check.deviceProfile === deviceProfile ? check : undefined;
+};
+/** Loudness of one item, keyed like `mediaOverrides` (`movie:<parsedPath>`, `audiobook:<folderKey>`, ...). */
+export const selectLoudnessForKey = (state: RootState, itemKey: string) => selectLoudness(state)[itemKey];
 
 /** True when `keys` is non-empty and every key is marked watched (an empty folder is never "all watched"). */
 export function areAllWatched(watched: { [key: string]: number }, keys: readonly string[]): boolean {
