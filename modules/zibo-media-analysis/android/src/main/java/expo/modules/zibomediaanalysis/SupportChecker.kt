@@ -60,7 +60,8 @@ internal object DecoderPicker {
 }
 
 /**
- * `checkSupport(uri, tracks)`.
+ * `checkSupport(tracks)` (production: stored facts only, no file I/O) and the lab's
+ * `checkSupportLive(uri, tracks)` (the same verdicts from a fresh extraction as well, to compare).
  *
  * "Can this device play this track" is answered by ExoPlayer's own renderers, not by a
  * re-implementation: `DefaultRenderersFactory.createRenderers()` builds the same MediaCodec video
@@ -74,7 +75,17 @@ internal object DecoderPicker {
  */
 internal class SupportChecker(private val context: Context, private val probe: MediaProbe) {
 
-  fun check(uri: String, tracks: List<Map<String, Any?>>): Map<String, Any?> {
+  /** Verdicts from `Format`s rebuilt from the stored `ProbeTrack` facts. No file I/O. */
+  fun checkFacts(tracks: List<Map<String, Any?>>): Map<String, Any?> {
+    val start = System.nanoTime()
+    val verdicts = evaluate(tracks.map { t -> t.index() to TrackFacts.fromFacts(t) })
+    return mapOf(
+      "verdicts" to verdicts,
+      "wallMs" to elapsedMs(start),
+    )
+  }
+
+  fun checkLive(uri: String, tracks: List<Map<String, Any?>>): Map<String, Any?> {
     val start = System.nanoTime()
 
     // live: the real Formats of a fresh extraction.

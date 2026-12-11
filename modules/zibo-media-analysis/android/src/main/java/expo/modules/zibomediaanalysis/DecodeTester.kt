@@ -54,11 +54,13 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
     startNs: Long,
     steadyRealtimeFactor: Double? = null,
     inconclusive: Boolean = false,
+    reclaimed: Boolean = false,
   ): LinkedHashMap<String, Any?> {
     val wallMs = elapsedMs(startNs)
     val m = LinkedHashMap<String, Any?>()
     m["ok"] = ok
     if (inconclusive) m["inconclusive"] = true
+    if (reclaimed) m["reclaimed"] = true
     if (decoderName != null) m["decoderName"] = decoderName
     if (errorMessage != null) m["errorMessage"] = errorMessage
     m["decodedSeconds"] = decodedSeconds
@@ -121,7 +123,7 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
     } catch (e: Exception) {
       logW("audio decode test failed", e)
       val partial = if (decoder != null && decoder.sampleRate > 0) decoder.deliveredFrames.toDouble() / decoder.sampleRate else 0.0
-      val m = streamResult(false, decoder?.decoderName, e.rootMessage(), partial, start)
+      val m = streamResult(false, decoder?.decoderName, e.rootMessage(), partial, start, reclaimed = e.isReclaimed())
       m["allZero"] = sink.allZero
       m["peak"] = min(1.0, sink.peak.toDouble())
       return m
@@ -323,7 +325,9 @@ internal class DecodeTester(private val context: Context, private val cancel: Ca
       )
     } catch (e: Exception) {
       logW("video decode test failed", e)
-      return withVideoFields(streamResult(false, decoderName, e.rootMessage(), decodedSeconds(), start, steadyRtf()))
+      return withVideoFields(
+        streamResult(false, decoderName, e.rootMessage(), decodedSeconds(), start, steadyRtf(), reclaimed = e.isReclaimed()),
+      )
     } finally {
       try {
         codec?.stop()

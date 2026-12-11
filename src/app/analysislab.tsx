@@ -33,7 +33,7 @@ import {
     compareManual,
     comparePlayer,
     defaultAudioTrack,
-    defaultVideoTrack,
+    selectedTrack,
     floorVolume,
     autoTarget,
     AUTO_TARGET_MIN_ITEMS,
@@ -445,11 +445,16 @@ export default function AnalysisLabScreen() {
             const probe = await step('probing', () => mod.probe(file.uri));
             res.probe = probe;
             if (probe?.ok && probe.tracks.length > 0) {
-                res.support = await step('checking support', () => mod.checkSupport(file.uri, probe.tracks));
-                const audioTrack = defaultAudioTrack(probe);
-                const videoTrack = defaultVideoTrack(probe);
-                if (stages.decode && (audioTrack !== undefined || videoTrack !== undefined)) {
-                    res.decodeTest = await step('decode test', () => mod.decodeTest(file.uri, { audioTrack, videoTrack }));
+                const support = await step('checking support', () => mod.checkSupportLive(file.uri, probe.tracks));
+                res.support = support;
+                // Decode-test the tracks the player will actually try (none when nothing is playable:
+                // the verdict already says so), and measure the audio the player will play, else the
+                // default (the FFmpeg meter can still measure tracks this device can't decode).
+                const testAudio = selectedTrack(probe, support?.live, 'audio');
+                const testVideo = selectedTrack(probe, support?.live, 'video');
+                const audioTrack = testAudio ?? defaultAudioTrack(probe);
+                if (stages.decode && (testAudio !== undefined || testVideo !== undefined)) {
+                    res.decodeTest = await step('decode test', () => mod.decodeTest(file.uri, { audioTrack: testAudio, videoTrack: testVideo }));
                 }
                 if (audioTrack !== undefined) {
                     const windows = sampleWindows(probe.durationSeconds ?? 0);
@@ -744,8 +749,8 @@ export default function AnalysisLabScreen() {
                                 {[
                                     r.probe ? `probe ${Math.round(r.probe.wallMs)} ms` : null,
                                     r.support ? `support ${Math.round(r.support.wallMs)} ms` : null,
-                                    r.decodeTest?.audio ? `dec A ${r.decodeTest.audio.ok ? (r.decodeTest.audio.allZero ? 'silent' : `${fmtNum(r.decodeTest.audio.realtimeFactor)}×`) : 'FAIL'}` : null,
-                                    r.decodeTest?.video ? `dec V ${r.decodeTest.video.ok ? `${fmtNum(r.decodeTest.video.realtimeFactor)}×` : r.decodeTest.video.inconclusive ? 'inconclusive' : 'FAIL'}` : null,
+                                    r.decodeTest?.audio ? `dec A ${r.decodeTest.audio.ok ? (r.decodeTest.audio.allZero ? 'silent' : `${fmtNum(r.decodeTest.audio.realtimeFactor)}×`) : r.decodeTest.audio.reclaimed ? 'reclaimed' : 'FAIL'}` : null,
+                                    r.decodeTest?.video ? `dec V ${r.decodeTest.video.ok ? `${fmtNum(r.decodeTest.video.realtimeFactor)}×` : r.decodeTest.video.inconclusive ? 'inconclusive' : r.decodeTest.video.reclaimed ? 'reclaimed' : 'FAIL'}` : null,
                                 ].filter(Boolean).join(' · ')}
                             </ThemedText>
                             {[r.decodeTest?.audio, r.decodeTest?.video].some(d => d && !d.ok && d.errorMessage) ? (

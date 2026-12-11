@@ -23,6 +23,8 @@ import {
     defaultAudioTrack,
     defaultVideoTrack,
     floorVolume,
+    isTrackPlayable,
+    selectedTrack,
     gainToVolume,
     loudnessAgreement,
     median,
@@ -59,7 +61,7 @@ function probe(tracks: ProbeTrack[], extra: Partial<ProbeResult> = {}): ProbeRes
     return { ok: true, container: 'video/x-matroska', durationSeconds: 3600, tracks, wallMs: 120, ...extra };
 }
 
-function verdict(index: number, ok: boolean, support = ok ? 'handled' : 'exceeds-capabilities'): TrackSupport {
+function verdict(index: number, ok: boolean, support = ok ? 'handled' : 'unsupported-subtype'): TrackSupport {
     return { index, support: support as TrackSupport['support'], supported: ok };
 }
 
@@ -117,6 +119,48 @@ describe('sampleWindows', () => {
     it('returns [] when windows cannot fit in the range', () => {
         expect(sampleWindows(200, 12, 15, 0.5, 0.51)).toEqual([]);
         expect(sampleWindows(200, 0)).toEqual([]);
+    });
+});
+
+// ─── playability and track selection ─────────────────────────────────────────
+
+describe('isTrackPlayable', () => {
+    it('handled always plays; exceeds-capabilities plays for audio only; unsupported never', () => {
+        for (const kind of ['video', 'audio', 'subtitle'] as const) {
+            expect(isTrackPlayable(kind, 'handled')).toBe(true);
+            for (const s of ['unsupported-subtype', 'unsupported-type', 'unsupported-drm'] as const) expect(isTrackPlayable(kind, s)).toBe(false);
+        }
+        expect(isTrackPlayable('audio', 'exceeds-capabilities')).toBe(true);
+        expect(isTrackPlayable('video', 'exceeds-capabilities')).toBe(false);
+        expect(isTrackPlayable('subtitle', 'exceeds-capabilities')).toBe(false);
+    });
+});
+
+describe('selectedTrack', () => {
+    it('prefers handled over exceeds-capabilities, even over the default flag', () => {
+        const p = probe([V(0), A(1, 0, { isDefault: true }), A(2, 1)]);
+        expect(selectedTrack(p, [verdict(1, false, 'exceeds-capabilities'), verdict(2, true)], 'audio')).toBe(1);
+    });
+
+    it('prefers the default among equals, then file order', () => {
+        const p = probe([V(0), A(1, 0), A(2, 1, { isDefault: true }), A(3, 2)]);
+        expect(selectedTrack(p, [verdict(1, true), verdict(2, true), verdict(3, true)], 'audio')).toBe(1);
+        const noDefault = probe([V(0), A(1, 0), A(2, 1)]);
+        expect(selectedTrack(noDefault, [verdict(1, true), verdict(2, true)], 'audio')).toBe(0);
+    });
+
+    it('tries an exceeds-capabilities video track (the player does), but nothing unsupported', () => {
+        const p = probe([V(0, { mimeType: 'video/hevc' }), A(1, 0, { mimeType: 'audio/vnd.dts' })]);
+        const s = [verdict(0, false, 'exceeds-capabilities'), verdict(1, false, 'unsupported-subtype')];
+        expect(selectedTrack(p, s, 'video')).toBe(0);
+        expect(selectedTrack(p, s, 'audio')).toBeUndefined();
+    });
+
+    it('treats missing verdicts as handled, and is undefined without tracks of that kind', () => {
+        const p = probe([V(0), A(1, 0), A(2, 1, { isDefault: true })]);
+        expect(selectedTrack(p, undefined, 'audio')).toBe(1);
+        expect(selectedTrack(probe([V(0)]), [], 'audio')).toBeUndefined();
+        expect(selectedTrack(null, [], 'video')).toBeUndefined();
     });
 });
 
@@ -231,14 +275,43 @@ describe('predictOutcome', () => {
         expect(o.issues).toContain('no-video-decoder');
     });
 
-    it('keeps audio playable when another supported track exists despite the default decoding silent', () => {
-        const p = probe([V(0), A(1, 0, { isDefault: true }), A(2, 1)]);
-        const o = predictOutcome(p, support([verdict(0, true), verdict(1, true), verdict(2, true)]), {
-            audio: { ok: true, decodedSeconds: 2, wallMs: 100, realtimeFactor: 20, allZero: true, peak: 0 },
-            wallMs: 1,
+    it('an exceeds-capabilities audio track plays (DVB MKV: AC-3 default with no decoder + MP2)', () => {
+        const p = probe([V(0), A(1, 0, { isDefault: true }), A(2, 1, { mimeType: 'audio/mpeg-L2', channels: 2 }), S(3, 0, { mimeType: 'application/dvbsubs' })]);
+        const s = support([verdict(0, true), verdict(1, false, 'unsupported-subtype'), verdict(2, false, 'exceeds-capabilities'), verdict(3, true)]);
+        expect(selectedTrack(p, s.live, 'audio')).toBe(1);
+        // The lab decode-tests the MP2 track, and it decodes.
+        const o = predictOutcome(p, s, {
+            audio: { ok: true, decodedSeconds: 2, wallMs: 100, realtimeFactor: 20, allZero: false, peak: 0.5 },
+            video: { ok: true, decodedSeconds: 1, wallMs: 300, realtimeFactor: 4, frames: 25 },
+            wallMs: 400,
         });
         expect(o.audio).toBe('plays');
         expect(o.defaultAudioPlays).toBe(false);
+        expect(o.issues).toEqual(['preferred-audio-unsupported']);
+    });
+
+    it('a failing decode of the selected non-default track makes the file silent but leaves the default verdict alone', () => {
+        const p = probe([V(0), A(1, 0, { isDefault: true }), A(2, 1)]);
+        const o = predictOutcome(p, support([verdict(0, true), verdict(1, false), verdict(2, true)]), {
+            audio: { ok: false, decodedSeconds: 0, wallMs: 100, realtimeFactor: 0, allZero: false, peak: 0, errorMessage: 'x' },
+            wallMs: 1,
+        });
+        expect(o.audio).toBe('silent');
+        expect(o.defaultAudioPlays).toBe(false);
+        expect(o.issues).toContain('decode-failed');
+        expect(o.issues).not.toContain('preferred-audio-unsupported');
+    });
+
+    it('a reclaimed codec is not a decode failure', () => {
+        const p = probe([V(0), A(1, 0)]);
+        const s = support([verdict(0, true), verdict(1, true)]);
+        const o = predictOutcome(p, s, {
+            audio: { ok: false, reclaimed: true, decodedSeconds: 0, wallMs: 10, realtimeFactor: 0, allZero: true, peak: 0, errorMessage: 'reclaimed' },
+            video: { ok: false, reclaimed: true, decodedSeconds: 0, wallMs: 10, realtimeFactor: 0, frames: 0, errorMessage: 'reclaimed' },
+            wallMs: 20,
+        });
+        expect(o).toMatchObject({ video: 'plays', audio: 'plays', defaultAudioPlays: true });
+        expect(o.issues).not.toContain('decode-failed');
     });
 
     it('may-stutter below 1.2x realtime, not at or above, and not when decode failed', () => {
@@ -721,5 +794,18 @@ describe('trackSupportLabel', () => {
         const lines = reportToCsv(report([f])).trimEnd().split('\r\n');
         expect(lines[1]).toContain('"played fine, but predicted: video would be black"');
         expect(lines[1]).toContain(',inconclusive,');
+    });
+
+    it('writes facts_mismatches and marks a reclaimed audio decode in the CSV', () => {
+        const f = file({
+            probe: probe([V(0), A(1, 0)]),
+            support: support([verdict(0, true), verdict(1, true)], [verdict(0, true), verdict(1, false, 'unsupported-subtype')]),
+            decodeTest: { audio: { ok: false, reclaimed: true, decodedSeconds: 0, wallMs: 5, realtimeFactor: 0, allZero: true, peak: 0 }, wallMs: 5 },
+        });
+        const lines = reportToCsv(report([f])).trimEnd().split('\r\n');
+        const header = lines[0].split(',');
+        const cells = lines[1].split(',');
+        expect(cells[header.indexOf('facts_mismatches')]).toBe('track 1: live handled vs facts unsupported-subtype');
+        expect(cells[header.indexOf('decode_audio_ok')]).toBe('reclaimed');
     });
 });

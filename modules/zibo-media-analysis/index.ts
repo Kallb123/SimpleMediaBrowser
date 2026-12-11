@@ -1,9 +1,10 @@
 /**
  * zibo-media-analysis: the local Expo module behind library analysis (docs/library-analysis-plan.md).
  *
- * This is the M0 spike surface: enough to answer the plan's feasibility questions on real
- * devices from the Analysis lab screen (src/app/analysislab.tsx). M1 hardens it into the
- * production probe / checkSupport / decodeTest API.
+ * M1 surface: `probe`, `checkSupport` (stored facts only, no file I/O), `decodeTest`,
+ * `deviceProfile` and `cancel` are the production API the analysis service (M3) builds on. The
+ * rest (`checkSupportLive`, both loudness meters, `setKeepScreenOn`) is there for the Analysis lab
+ * screen (src/app/analysislab.tsx); `measureLoudness` becomes production in M5.
  *
  * Android only. On any other platform, or a build without the module (Expo Go, web, Jest),
  * `ZiboMediaAnalysis` is null and callers must say the lab is unavailable.
@@ -120,9 +121,12 @@ export interface TrackSupport {
   support: FormatSupport;
   /**
    * True only for 'handled'. This is the same rule as expo-video's `VideoTrack.isSupported`
-   * (`Tracks.Group.isTrackSupported(i)`), so the two should agree. Counting
-   * 'exceeds-capabilities' as unsupported matches the player: ExoPlayer still tries such a track,
-   * but on the M0 Fire HD run the 10-bit HEVC file rated this way failed to play in-app.
+   * (`Tracks.Group.isTrackSupported(i)`), so the two should agree; the lab compares them.
+   *
+   * It is not "will it play": ExoPlayer's track selector still plays an 'exceeds-capabilities'
+   * track when nothing better is there. Whether that works depends on the kind (M0, Fire HD): an
+   * MP2 audio track rated so plays, a 10-bit HEVC video track rated so fails. Use
+   * `isTrackPlayable` (src/scripts/analysisLab.ts) for predictions.
    */
   supported: boolean;
   /** Name of the decoder Media3 would pick, when it found one. */
@@ -130,13 +134,20 @@ export interface TrackSupport {
   hardwareAccelerated?: boolean;
 }
 
+/** `checkSupport(tracks)`: verdicts from the stored facts alone. */
+export interface CheckSupportFactsResult {
+  verdicts: TrackSupport[];
+  wallMs: number;
+}
+
+/** `checkSupportLive(uri, tracks)` (lab only). */
 export interface CheckSupportResult {
   /** Verdicts from the real Media3 `Format` objects of the probe (re-extracted, so this does file I/O). */
   live: TrackSupport[];
   /**
-   * Verdicts from `Format`s rebuilt from the `ProbeTrack` facts alone, no file I/O. M1's
-   * `checkSupport` works this way; any disagreement with `live` means the stored facts are
-   * missing a field that matters.
+   * Verdicts from `Format`s rebuilt from the `ProbeTrack` facts alone, exactly what
+   * `checkSupport` returns. Any disagreement with `live` means the stored facts are missing a
+   * field that matters.
    */
   fromFacts: TrackSupport[];
   wallMs: number;
@@ -162,6 +173,12 @@ export interface DecodeStreamResult {
    * realtimeFactor.)
    */
   inconclusive?: boolean;
+  /**
+   * Set with ok = false when the system took the codec back mid-test (`CodecException.ERROR_RECLAIMED`,
+   * usually because the app went to the background). Says nothing about the file: retry later,
+   * never record it as a decode failure (plan §3.4).
+   */
+  reclaimed?: boolean;
   decoderName?: string;
   errorMessage?: string;
   /** Content seconds decoded. */
@@ -242,7 +259,10 @@ export interface LoudnessResult {
 interface ZiboMediaAnalysisNative {
   deviceProfile(): Promise<DeviceProfile>;
   probe(contentUri: string): Promise<ProbeResult>;
-  checkSupport(contentUri: string, tracks: ProbeTrack[]): Promise<CheckSupportResult>;
+  /** Media3's verdict per track from the stored facts. No file I/O, so it can rerun over the whole library when the device changes. */
+  checkSupport(tracks: ProbeTrack[]): Promise<CheckSupportFactsResult>;
+  /** Lab only: the verdicts from a fresh extraction of the file (`live`) next to `checkSupport`'s (`fromFacts`). */
+  checkSupportLive(contentUri: string, tracks: ProbeTrack[]): Promise<CheckSupportResult>;
   decodeTest(contentUri: string, options: DecodeTestOptions): Promise<DecodeTestResult>;
   /** Meter B: MediaCodec decode + vendored libebur128. */
   measureLoudness(contentUri: string, options: LoudnessOptions): Promise<LoudnessResult>;
