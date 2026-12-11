@@ -596,6 +596,14 @@ player on the test set.
 
 **Exit:** the M0 test set gives the expected verdicts from JS.
 
+*Status (2026-12-11):* the M0 spike module already had all five functions, so M1 hardened it
+rather than starting over. `checkSupport(tracks)` now works from the stored facts alone (the lab's
+`checkSupportLive(uri, tracks)` keeps the fresh-extraction comparison). An `exceeds-capabilities`
+verdict counts as playable for audio only (`isTrackPlayable`), which fixes the one M0 mismatch, a
+DVB MKV whose MP2 track plays. The decode test runs on the tracks the player will try
+(`selectedTrack`), and a codec reclaimed by the system mid-test is reported as `reclaimed`, not as
+a failure (§3.4). The exit check needs a lab re-run on the Fire HD.
+
 ### M2 — Data model and persistence
 
 `IMediaProbe`, `IPlaybackCheck` (and the `ILoudnessEntry` type, unused until M5),

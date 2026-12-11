@@ -71,6 +71,22 @@ internal fun Throwable.rootMessage(): String {
   }
 }
 
+/**
+ * True when a `MediaCodec.CodecException` with `ERROR_RECLAIMED` is anywhere in the cause chain:
+ * the system took the codec back (usually because the app went to the background). That says
+ * nothing about the file, so callers report it as `reclaimed` and the item is retried later
+ * (plan §3.4), never recorded as a decode failure.
+ */
+internal fun Throwable.isReclaimed(): Boolean {
+  var t: Throwable? = this
+  val seen = HashSet<Throwable>()
+  while (t != null && seen.add(t)) {
+    if (t is MediaCodec.CodecException && t.errorCode == MediaCodec.CodecException.ERROR_RECLAIMED) return true
+    t = t.cause
+  }
+  return false
+}
+
 private fun Throwable.describe(): String? {
   val msg = message?.takeIf { it.isNotBlank() }
   val codec = this as? MediaCodec.CodecException ?: return msg

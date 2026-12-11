@@ -12,7 +12,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * `ZiboMediaAnalysis`: the native half of index.ts (the M0 spike of docs/library-analysis-plan.md).
+ * `ZiboMediaAnalysis`: the native half of index.ts (docs/library-analysis-plan.md, M1).
  *
  * Threading: Expo's default AsyncFunction queue is shared by every module, and these calls can run
  * for minutes (a full-track loudness pass), so every function is declared with a `Promise`
@@ -77,10 +77,15 @@ class ZiboMediaAnalysisModule : Module() {
       }
     }
 
-    AsyncFunction("checkSupport") { uri: String, tracks: List<Map<String, Any?>>, promise: Promise ->
+    AsyncFunction("checkSupport") { tracks: List<Map<String, Any?>>, promise: Promise ->
       runAsync(promise) {
-        val probe = MediaProbe(context, cancelToken)
-        SupportChecker(context, probe).check(uri, tracks)
+        SupportChecker(context, MediaProbe(context, cancelToken)).checkFacts(tracks)
+      }
+    }
+
+    AsyncFunction("checkSupportLive") { uri: String, tracks: List<Map<String, Any?>>, promise: Promise ->
+      runAsync(promise) {
+        SupportChecker(context, MediaProbe(context, cancelToken)).checkLive(uri, tracks)
       }
     }
 

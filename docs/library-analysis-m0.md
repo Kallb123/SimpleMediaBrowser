@@ -149,7 +149,7 @@ Fill in one column per device. Numbers come from the lab's summary panel or the 
 |---|---|---|
 | Files where the prediction disagrees with the manual observation | 1 of 5 checked. An H.264 MKV with AC-3 + MP2 audio (a DVB recording) plays with sound, but was predicted silent (no audio track supported) and, from the first build's decode test, without picture (fixed since, see below). Agreed: two AC-3 MKVs silent; an HEVC Main 10 MP4 and an AV1 MKV won't play in-app (the AV1 one was first marked "played fine" by mistake) | |
 | `expo-video` `isSupported` mismatches (player cross-check) | 0 in both runs. One playback failure: the HEVC Main 10 MP4 (`exceeds-capabilities`): `OMX.MTK.VIDEO.DECODER.HEVC` failed, matching the prediction | |
-| `live` vs `fromFacts` mismatches (stored facts missing a field) | | |
+| `live` vs `fromFacts` mismatches (stored facts missing a field; CSV `facts_mismatches` from M1) | | |
 | Silent-video files caught by `no-audio-decoder` / the 2 s decode test | 16 of 55 (10 DTS, 6 AC-3), same in run 2: no decoder at all (`createDecoderByType` fails). They play in an external player | |
 | Probe time per file, median / p90 — internal | | |
 | — MicroSD | Run 1: 1.0 s / 4.3 s, max 5.7 s. Run 2: 1.0 s / 4.2 s, max 6.8 s (the slow ones are the large 1080p MP4s) | |
@@ -203,6 +203,12 @@ Device 1 notes:
     MTK decoder rather than the `ImageReader` format error. The player fails the same way
     (`OMX.MTK.VIDEO.DECODER.HEVC` failed), so this is now a real failure that the test and the
     player agree on. For video, `exceeds-capabilities` stays unplayable.
+  - **Fixed in M1:** an `exceeds-capabilities` audio track now counts as playable, and the lab
+    decode-tests (and measures) the tracks the player will try rather than the file's default:
+    for the DVB-recording MKV that is the MP2 track, so it is now predicted to play with
+    `preferred-audio-unsupported` only. Files with no playable audio track (the AC-3 and DTS ones)
+    no longer get an audio decode test, so they show `no-audio-decoder` without `decode-failed`.
+    Needs a re-run on the Fire HD to confirm.
   - The AV1 MKV is `exceeds-capabilities` for video and predicted `no-video-decoder; may-stutter`,
     yet its decode test passes at 0.2× realtime (a software decoder). That is far too slow to
     play, which matches the in-app failure.

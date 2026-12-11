@@ -10,6 +10,7 @@ import type {
     CheckSupportResult,
     DecodeTestResult,
     DeviceProfile,
+    FormatSupport,
     LoudnessResult,
     LoudnessWindow,
     ProbeResult,
@@ -65,6 +66,46 @@ export function defaultAudioTrack(probe: ProbeResult | undefined | null): number
 /** `kindIndex` of the first default video track, else 0, else undefined when there is no video. */
 export function defaultVideoTrack(probe: ProbeResult | undefined | null): number | undefined {
     return defaultOfKind(probe, 'video');
+}
+
+// ─── Playability (M1) ────────────────────────────────────────────────────────
+
+/**
+ * Whether the in-app player will play a track Media3 rated `support`. 'handled' always plays.
+ * ExoPlayer's track selector also plays an 'exceeds-capabilities' track when nothing better is
+ * there, and on the M0 Fire HD runs that worked for audio (an MP2 track in a DVB recording) but
+ * not for video (a 10-bit HEVC track failed in the decoder, an AV1 track decoded at 0.2× realtime).
+ * So it counts as playable for audio only. Everything else ('unsupported-*') never plays.
+ */
+export function isTrackPlayable(kind: ProbeTrack['kind'], support: FormatSupport): boolean {
+    if (support === 'handled') return true;
+    return kind === 'audio' && support === 'exceeds-capabilities';
+}
+
+/**
+ * `kindIndex` of the track of `kind` the player will try: a 'handled' track before an
+ * 'exceeds-capabilities' one (ExoPlayer ranks "within renderer capabilities" first), then the
+ * file's default, then file order. Tracks with no verdict count as 'handled'. Undefined when the
+ * file has no such track or none the player would try. Language preferences are not modelled.
+ */
+export function selectedTrack(
+    probe: ProbeResult | undefined | null,
+    verdicts: readonly TrackSupport[] | undefined | null,
+    kind: 'audio' | 'video',
+): number | undefined {
+    const byIndex = new Map<number, TrackSupport>();
+    for (const v of verdicts ?? []) byIndex.set(v.index, v);
+    const rank = (t: ProbeTrack): number => {
+        const support = byIndex.get(t.index)?.support ?? 'handled';
+        return support === 'handled' ? 2 : support === 'exceeds-capabilities' ? 1 : 0;
+    };
+    let best: ProbeTrack | undefined;
+    for (const t of tracksOf(probe, kind)) {
+        const r = rank(t);
+        if (r === 0) continue;
+        if (!best || r > rank(best) || (r === rank(best) && t.isDefault && !best.isDefault)) best = t;
+    }
+    return best?.kindIndex;
 }
 
 /** Media3 turns text subtitle formats into 'application/x-media3-cues' and keeps the original MIME in `codecs`. */
@@ -169,8 +210,15 @@ export function predictOutcome(
 
     const verdicts = new Map<number, TrackSupport>();
     for (const v of support?.live ?? []) verdicts.set(v.index, v);
-    // Unknown verdict (no support result, or the track is missing from it) counts as supported.
-    const supported = (t: ProbeTrack): boolean => verdicts.get(t.index)?.supported ?? true;
+    // Unknown verdict (no support result, or the track is missing from it) counts as playable.
+    const playable = (t: ProbeTrack): boolean => {
+        const v = verdicts.get(t.index);
+        return v ? isTrackPlayable(t.kind, v.support) : true;
+    };
+    // The decode test ran on the selected tracks (see the lab). A reclaimed codec or a test that
+    // ran out of time says nothing about the file.
+    const failed = (d: { ok: boolean; inconclusive?: boolean; reclaimed?: boolean } | undefined): boolean =>
+        !!d && !d.ok && !d.inconclusive && !d.reclaimed;
 
     const video = tracksOf(probe, 'video');
     const audio = tracksOf(probe, 'audio');
@@ -182,38 +230,38 @@ export function predictOutcome(
     let decodeFailed = false;
 
     if (isVideoFile) {
-        out.video = video.some(supported) ? 'plays' : 'black-screen';
+        out.video = video.some(playable) ? 'plays' : 'black-screen';
         if (out.video === 'black-screen') issues.push('no-video-decoder');
-        // An inconclusive test (it ran out of time before reaching the test point, with the
-        // decoder still producing frames) says nothing either way.
-        if (decodeTest?.video && !decodeTest.video.ok && !decodeTest.video.inconclusive) {
+        if (failed(decodeTest?.video)) {
             decodeFailed = true;
             out.video = 'black-screen';
         }
     }
 
     if (audio.length > 0) {
-        out.audio = audio.some(supported) ? 'plays' : 'silent';
+        out.audio = audio.some(playable) ? 'plays' : 'silent';
         if (out.audio === 'silent') issues.push('no-audio-decoder');
         const defIdx = defaultAudioTrack(probe);
         const defTrack = audio.find(t => t.kindIndex === defIdx) ?? audio[0];
-        let defPlays = supported(defTrack);
+        const selIdx = selectedTrack(probe, support?.live, 'audio');
+        const selTrack = audio.find(t => t.kindIndex === selIdx);
+        let defPlays = playable(defTrack);
         const da = decodeTest?.audio;
-        if (da && (!da.ok || da.allZero)) {
+        if (selTrack && da && (failed(da) || (da.ok && da.allZero))) {
+            // The track the player picks failed on real samples, so nothing is audible.
             decodeFailed = true;
-            defPlays = false;
-            // The decode test ran on the default track; if it is the only candidate, nothing is audible.
-            if (audio.filter(supported).length <= 1) out.audio = 'silent';
+            out.audio = 'silent';
+            if (selTrack === defTrack) defPlays = false;
         }
         out.defaultAudioPlays = defPlays;
-        if (isVideoFile && !supported(defTrack) && audio.some(supported)) issues.push('preferred-audio-unsupported');
+        if (isVideoFile && out.audio === 'plays' && selTrack && selTrack !== defTrack) issues.push('preferred-audio-unsupported');
     }
 
     if (decodeFailed) issues.push('decode-failed');
 
     if (isVideoFile) {
         if (subs.length > 0) {
-            out.subtitles = subs.some(supported) ? 'shown' : 'unsupported';
+            out.subtitles = subs.some(playable) ? 'shown' : 'unsupported';
             if (out.subtitles === 'unsupported') issues.push('subtitles-unsupported');
             else if (subs.every(isSsa)) issues.push('subtitles-basic-styling');
         } else {
@@ -821,7 +869,7 @@ export function trackSupportLabel(probe: ProbeResult | undefined, support: Check
 export function reportToCsv(report: LabReport, reference?: DesktopReference | null): string {
     const header = [
         'folder', 'filename', 'container', 'duration_s', 'video_codecs', 'audio_codecs', 'subtitle_formats', 'track_support', 'probe_ms',
-        'predicted_issues', 'player_mismatches', 'manual', 'manual_mismatch',
+        'predicted_issues', 'player_mismatches', 'facts_mismatches', 'manual', 'manual_mismatch',
         'decode_audio_ok', 'decode_audio_rtf', 'decode_audio_error', 'decode_video_ok', 'decode_video_rtf', 'decode_video_error',
     ];
     for (const slot of METER_SLOTS) header.push(`${slot}_lufs`, `${slot}_rtf`, `${slot}_wall_ms`, `${slot}_meter_ms`, `${slot}_extract_ms`);
@@ -846,12 +894,15 @@ export function reportToCsv(report: LabReport, reference?: DesktopReference | nu
             f.probe ? Math.round(f.probe.wallMs) : '',
             (predicted?.issues ?? []).join(';'),
             playerMm.join('; '),
+            compareLiveVsFacts(f.support).join('; '),
             f.manual,
             predicted ? compareManual(predicted, f.manual) ?? '' : '',
-            f.decodeTest?.audio ? f.decodeTest.audio.ok && !f.decodeTest.audio.allZero : '',
+            f.decodeTest?.audio ? (f.decodeTest.audio.reclaimed ? 'reclaimed' : f.decodeTest.audio.ok && !f.decodeTest.audio.allZero) : '',
             fmt(f.decodeTest?.audio?.realtimeFactor, 1),
             f.decodeTest?.audio?.errorMessage ?? (f.decodeTest?.audio?.allZero ? 'all samples zero' : ''),
-            f.decodeTest?.video ? (f.decodeTest.video.inconclusive ? 'inconclusive' : f.decodeTest.video.ok) : '',
+            f.decodeTest?.video
+                ? (f.decodeTest.video.reclaimed ? 'reclaimed' : f.decodeTest.video.inconclusive ? 'inconclusive' : f.decodeTest.video.ok)
+                : '',
             fmt(f.decodeTest?.video?.realtimeFactor, 1),
             f.decodeTest?.video?.errorMessage ?? '',
         ];
