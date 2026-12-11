@@ -32,6 +32,7 @@ import { PlaybackProblemPrompt } from '@/components/PlaybackProblemPrompt';
 import { UpNextCard } from '@/components/UpNextCard';
 import { VideoControls } from '@/components/VideoControls';
 import { VideoTrackPicker } from '@/components/VideoTrackPicker';
+import { LibraryAnalysisService } from '@/scripts/LibraryAnalysisService';
 
 const TAG = 'VideoPlayerScreen';
 
@@ -216,6 +217,14 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
   const { path, parsedPath, filename, title, startAt } = request;
   const store = useAppStore();
   const dispatch = useAppDispatch();
+
+  // Library analysis decodes files in the background; it holds off while a video plays so the two
+  // don't compete for the device's decoders (plan §3.4).
+  useEffect(() => {
+    const analysis = LibraryAnalysisService.getInstance();
+    analysis.pause('playback');
+    return () => analysis.resume('playback');
+  }, []);
   // Read once, like the request: changing a setting mid-video does not rearrange the player.
   const [settings] = useState(() => {
     const state = store.getState();

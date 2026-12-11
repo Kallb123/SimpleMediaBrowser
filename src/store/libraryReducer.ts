@@ -533,6 +533,10 @@ export const settingsSlice = createSlice({
     setLoudnessEntries: (state, action: PayloadAction<LoudnessMap>) => {
       Object.assign(state.loudness, action.payload);
     },
+    /** "Re-check everything": forgets this device's verdicts so the next run makes them again. */
+    clearPlaybackChecks: (state) => {
+      state.playbackChecks = {};
+    },
     /** Drops the playback checks made under any other device profile (a new device, an OS update). */
     retainPlaybackChecksFor: (state, action: PayloadAction<string>) => {
       state.playbackChecks = retainKeys(state.playbackChecks, (_key, check: IPlaybackCheck) => check.deviceProfile === action.payload);
@@ -853,7 +857,7 @@ export const settingsSlice = createSlice({
   },
 })
 
-export const { hydrateLibrary, setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, updatePersonalMetadata, clearPersonalMetadata, setPersonalLastOpened, appendAudiobookBatch, setAudiobookPoster, updateAudiobookMetadata, clearAudiobookMetadata, setThumbnail, clearThumbnails, updateShowMetadata, updateMovieMetadata, setMediaOverride, clearMediaOverride, markWatched, markUnwatched, mergeWatched, setListenProgress, clearListenProgress, mergeListenProgress, setWatchProgress, clearWatchProgress, mergeWatchProgress, setFileDurations, setProbes, setPlaybackChecks, setLoudnessEntries, retainPlaybackChecksFor, pruneLibraryAnalysis, mergeImportedAnalysis, clearLibraryAnalysis, clearShowMetadata, clearMovieMetadata, clearEpisodeMetadata, setEpisodeLastOpened, setMovieLastOpened, setAudiobookLastOpened, clearLibraryAndMovies, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster, mergeDuplicateShows, clearPosterOverrides, clearTvdbPosterOverrides, clearAllOverrides, updateSeasonEpisodeMetadata, clearShowEpisodeMetadata } = settingsSlice.actions;
+export const { hydrateLibrary, setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, updatePersonalMetadata, clearPersonalMetadata, setPersonalLastOpened, appendAudiobookBatch, setAudiobookPoster, updateAudiobookMetadata, clearAudiobookMetadata, setThumbnail, clearThumbnails, updateShowMetadata, updateMovieMetadata, setMediaOverride, clearMediaOverride, markWatched, markUnwatched, mergeWatched, setListenProgress, clearListenProgress, mergeListenProgress, setWatchProgress, clearWatchProgress, mergeWatchProgress, setFileDurations, setProbes, setPlaybackChecks, setLoudnessEntries, retainPlaybackChecksFor, clearPlaybackChecks, pruneLibraryAnalysis, mergeImportedAnalysis, clearLibraryAnalysis, clearShowMetadata, clearMovieMetadata, clearEpisodeMetadata, setEpisodeLastOpened, setMovieLastOpened, setAudiobookLastOpened, clearLibraryAndMovies, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster, mergeDuplicateShows, clearPosterOverrides, clearTvdbPosterOverrides, clearAllOverrides, updateSeasonEpisodeMetadata, clearShowEpisodeMetadata } = settingsSlice.actions;
 
 // Other code such as selectors can use the imported `RootState` type
 export const selectMediaLibrary = (state: RootState) => state.libraryReducer.mediaLibrary;

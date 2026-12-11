@@ -1,7 +1,10 @@
 import { configureStore } from '@reduxjs/toolkit';
 import libraryReducer, { setMediaLibrary } from '@/store/libraryReducer';
 import scanReducer, {
+  IDLE_ANALYSIS_PROGRESS,
   INITIAL_SCAN_PROGRESS,
+  selectAnalysisProgress,
+  setAnalysisProgress,
   selectIsScanning,
   selectScanProgress,
   setIsScanning,
@@ -22,7 +25,7 @@ const enriching = (metadataDone: number): ScanProgress => ({
 describe('scanReducer', () => {
   it('starts idle and not scanning', () => {
     const state = scanReducer(undefined, { type: '@@init' });
-    expect(state).toEqual({ isScanning: false, scanProgress: INITIAL_SCAN_PROGRESS });
+    expect(state).toEqual({ isScanning: false, scanProgress: INITIAL_SCAN_PROGRESS, analysisProgress: IDLE_ANALYSIS_PROGRESS });
   });
 
   it('stores progress and exposes it through the selectors', () => {
@@ -40,7 +43,7 @@ describe('scanReducer', () => {
     store.dispatch(setScanProgress(enriching(7)));
     store.dispatch(setIsScanning(false));
 
-    expect(store.getState().scanReducer).toEqual({ isScanning: false, scanProgress: INITIAL_SCAN_PROGRESS });
+    expect(store.getState().scanReducer).toEqual({ isScanning: false, scanProgress: INITIAL_SCAN_PROGRESS, analysisProgress: IDLE_ANALYSIS_PROGRESS });
   });
 
   it('does not touch libraryReducer state, so progress ticks never look like library changes', () => {
@@ -62,5 +65,15 @@ describe('scanReducer', () => {
     const library = libraryReducer(undefined, { type: '@@init' });
     expect(library).not.toHaveProperty('isScanning');
     expect(library).not.toHaveProperty('scanProgress');
+  });
+
+  it('keeps analysis progress apart from scan progress', () => {
+    const store = makeStore();
+    const p = { running: true, stage: 'decode' as const, done: 3, total: 10, remainingMs: 28_000, foreground: true };
+    store.dispatch(setAnalysisProgress(p));
+    expect(selectAnalysisProgress(store.getState())).toEqual(p);
+    expect(store.getState().scanReducer.isScanning).toBe(false);
+    store.dispatch(setAnalysisProgress(IDLE_ANALYSIS_PROGRESS));
+    expect(selectAnalysisProgress(store.getState()).running).toBe(false);
   });
 });

@@ -1,5 +1,6 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type { RootState } from './store';
+import type { AnalysisStage } from '@/scripts/libraryAnalysis';
 
 /** Progress information for an in-progress scan. */
 export interface ScanProgress {
@@ -29,6 +30,26 @@ export interface ScanProgress {
 }
 
 /**
+ * Progress of a library analysis run (`scripts/LibraryAnalysisService.ts`). Separate from
+ * `ScanProgress` because analysis runs after a scan, with `isScanning` false: it must not make
+ * the library look busy (bulk actions and rescans stay available), and a scan pauses it.
+ */
+export interface AnalysisProgress {
+  running: boolean;
+  /** The stage being worked through; null when not running. */
+  stage: AnalysisStage | null;
+  /** Items finished / to do in the current stage. */
+  done: number;
+  total: number;
+  /** Estimated time left for the whole run (all stages), ms; null when unknown. */
+  remainingMs: number | null;
+  /** True for "Analyse library now": every item, screen kept on. */
+  foreground: boolean;
+}
+
+export const IDLE_ANALYSIS_PROGRESS: AnalysisProgress = { running: false, stage: null, done: 0, total: 0, remainingMs: null, foreground: false };
+
+/**
  * Transient scan state. Deliberately its own slice, separate from `libraryReducer`: progress
  * ticks several times a second during a scan, and keeping them out of the library slice means
  * the library's object identity (which library autosave and the browse screens key off) only
@@ -38,6 +59,8 @@ export interface ScanState {
   isScanning: boolean;
   /** Live progress information updated during an active scan. */
   scanProgress: ScanProgress;
+  /** Live library analysis progress (not a scan: `isScanning` stays false while it runs). */
+  analysisProgress: AnalysisProgress;
 }
 
 export const INITIAL_SCAN_PROGRESS: ScanProgress = {
@@ -52,6 +75,7 @@ export const INITIAL_SCAN_PROGRESS: ScanProgress = {
 const initialState: ScanState = {
   isScanning: false,
   scanProgress: INITIAL_SCAN_PROGRESS,
+  analysisProgress: IDLE_ANALYSIS_PROGRESS,
 };
 
 export const scanSlice = createSlice({
@@ -69,12 +93,16 @@ export const scanSlice = createSlice({
     setScanProgress: (state, action: PayloadAction<ScanProgress>) => {
       state.scanProgress = action.payload;
     },
+    setAnalysisProgress: (state, action: PayloadAction<AnalysisProgress>) => {
+      state.analysisProgress = action.payload;
+    },
   },
 });
 
-export const { setIsScanning, setScanProgress } = scanSlice.actions;
+export const { setIsScanning, setScanProgress, setAnalysisProgress } = scanSlice.actions;
 
 export const selectIsScanning = (state: RootState) => state.scanReducer.isScanning;
 export const selectScanProgress = (state: RootState) => state.scanReducer.scanProgress;
+export const selectAnalysisProgress = (state: RootState) => state.scanReducer.analysisProgress ?? IDLE_ANALYSIS_PROGRESS;
 
 export default scanSlice.reducer;

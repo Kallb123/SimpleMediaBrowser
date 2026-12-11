@@ -89,6 +89,60 @@ export type ProbeMap = { [parsedPath: string]: IMediaProbe };
 export type PlaybackCheckMap = { [parsedPath: string]: IPlaybackCheck };
 export type LoudnessMap = { [itemKey: string]: ILoudnessEntry };
 
+// ─── Playability and track selection (M1) ────────────────────────────────────
+
+/**
+ * Whether the in-app player will play a track Media3 rated `support`. 'handled' always plays.
+ * ExoPlayer's track selector also plays an 'exceeds-capabilities' track when nothing better is
+ * there, and on the M0 Fire HD runs that worked for audio (an MP2 track in a DVB recording) but
+ * not for video (a 10-bit HEVC track failed in the decoder, an AV1 track decoded at 0.2× realtime).
+ * So it counts as playable for audio only. Everything else ('unsupported-*') never plays.
+ */
+export function isTrackPlayable(kind: TrackKind, support: FormatSupport): boolean {
+    if (support === 'handled') return true;
+    return kind === 'audio' && support === 'exceeds-capabilities';
+}
+
+/** The parts of a track {@link selectedTrack} looks at (a native `ProbeTrack` or a stored `IProbeTrack`). */
+interface SelectableTrack {
+    index: number;
+    kind: TrackKind;
+    kindIndex: number;
+    isDefault: boolean;
+}
+
+/**
+ * `kindIndex` of the track of `kind` the player will try: a 'handled' track before an
+ * 'exceeds-capabilities' one (ExoPlayer ranks "within renderer capabilities" first), then the
+ * file's default, then file order. Tracks with no verdict count as 'handled'. Undefined when the
+ * file has no such track or none the player would try. Language preferences are not modelled.
+ */
+export function selectedTrack(
+    probe: { tracks: readonly SelectableTrack[] } | undefined | null,
+    verdicts: readonly { index: number; support: FormatSupport }[] | undefined | null,
+    kind: 'audio' | 'video',
+): number | undefined {
+    const byIndex = new Map<number, FormatSupport>();
+    for (const v of verdicts ?? []) byIndex.set(v.index, v.support);
+    const rank = (t: SelectableTrack): number => {
+        const support = byIndex.get(t.index) ?? 'handled';
+        return support === 'handled' ? 2 : support === 'exceeds-capabilities' ? 1 : 0;
+    };
+    let best: SelectableTrack | undefined;
+    for (const t of probe?.tracks ?? []) {
+        if (t.kind !== kind) continue;
+        const r = rank(t);
+        if (r === 0) continue;
+        if (!best || r > rank(best) || (r === rank(best) && t.isDefault && !best.isDefault)) best = t;
+    }
+    return best?.kindIndex;
+}
+
+/** A stored check's support map as the verdict list {@link selectedTrack} takes. */
+export function verdictsOf(check: IPlaybackCheck | undefined): { index: number; support: FormatSupport }[] {
+    return Object.entries(check?.support ?? {}).map(([index, support]) => ({ index: Number(index), support }));
+}
+
 // ─── Fingerprint ─────────────────────────────────────────────────────────────
 
 /**
@@ -216,4 +270,184 @@ export function isMediaProbe(v: unknown): v is IMediaProbe {
 export function isLoudnessEntry(v: unknown): v is ILoudnessEntry {
     return isObj(v) && isNum(v.lufs) && isNum(v.peakDbfs) && isNum(v.spreadLu) && isNum(v.track) && isNum(v.measuredAt)
         && typeof v.fingerprint === 'string' && (v.mode === 'sampled' || v.mode === 'full' || v.mode === 'group-inherited');
+}
+
+// ─── Time estimate (plan §3.4) ───────────────────────────────────────────────
+
+/** The stages the service runs, in order (loudness joins in M5). */
+export type AnalysisStage = 'probe' | 'check' | 'decode';
+export const ANALYSIS_STAGES: readonly AnalysisStage[] = ['probe', 'check', 'decode'];
+
+/**
+ * Per-item cost before this device has measured anything, from the M0 Fire HD runs (MicroSD):
+ * probe median ~1 s, a capability check is a few tens of ms, a decode test (~2 s of audio and
+ * ~1 s of video, plus opening the file and starting two codecs) a few seconds.
+ */
+export const DEFAULT_STAGE_MS: Readonly<Record<AnalysisStage, number>> = { probe: 1000, check: 50, decode: 4000 };
+
+/** How many samples the running average weighs before it becomes a moving average. */
+export const TIMING_WINDOW = 50;
+
+/** This device's measured cost per item and stage. Tied to one `deviceProfile`; a new device starts over. */
+export interface AnalysisTimings {
+    deviceProfile: string;
+    stages: Partial<Record<AnalysisStage, { count: number; avgMs: number }>>;
+}
+
+/**
+ * `timings` with `samples` (wall ms per item) folded in. A cumulative average for the first
+ * {@link TIMING_WINDOW} samples, an exponential moving average after that, so the estimate follows
+ * the storage the library is on now. Timings from another device profile are discarded.
+ */
+export function recordStageTimings(
+    timings: AnalysisTimings | null | undefined,
+    deviceProfile: string,
+    samples: readonly { stage: AnalysisStage; ms: number }[],
+): AnalysisTimings {
+    const stages: AnalysisTimings['stages'] = timings?.deviceProfile === deviceProfile ? { ...timings.stages } : {};
+    for (const { stage, ms } of samples) {
+        if (!Number.isFinite(ms) || ms < 0) continue;
+        const prev = stages[stage] ?? { count: 0, avgMs: 0 };
+        const count = prev.count + 1;
+        stages[stage] = { count, avgMs: prev.avgMs + (ms - prev.avgMs) / Math.min(count, TIMING_WINDOW) };
+    }
+    return { deviceProfile, stages };
+}
+
+/** Milliseconds per item for `stage` on this device: the measured average, else the default. */
+export function stageMs(timings: AnalysisTimings | null | undefined, deviceProfile: string | null, stage: AnalysisStage): number {
+    const measured = timings && timings.deviceProfile === deviceProfile ? timings.stages[stage] : undefined;
+    return measured && measured.count > 0 ? measured.avgMs : DEFAULT_STAGE_MS[stage];
+}
+
+/** Total time for `counts` items per stage: Σ items × per-item cost. */
+export function estimateMs(
+    counts: Partial<Record<AnalysisStage, number>>,
+    timings: AnalysisTimings | null | undefined,
+    deviceProfile: string | null,
+): number {
+    let total = 0;
+    for (const stage of ANALYSIS_STAGES) total += (counts[stage] ?? 0) * stageMs(timings, deviceProfile, stage);
+    return total;
+}
+
+/**
+ * A rounded, readable duration: "under a minute", "about 4 min", "about 1 h 20 min". Minutes are
+ * rounded to the nearest 5 past 20 minutes and to the nearest 10 past an hour, since a per-item
+ * average can't promise more than that.
+ */
+export function formatEstimate(ms: number): string {
+    if (!Number.isFinite(ms) || ms < 60_000) return 'under a minute';
+    const minutes = ms / 60_000;
+    const step = minutes >= 60 ? 10 : minutes >= 20 ? 5 : 1;
+    const rounded = Math.max(1, Math.round(minutes / step) * step);
+    if (rounded < 60) return `about ${rounded} min`;
+    const h = Math.floor(rounded / 60);
+    const m = rounded % 60;
+    return m === 0 ? `about ${h} h` : `about ${h} h ${m} min`;
+}
+
+// ─── What to analyse, in what order (plan §3.3) ──────────────────────────────
+
+/** One file the service may work on. */
+export interface AnalysisFile {
+    parsedPath: string;
+    /** The SAF uri the native calls open. */
+    uri: string;
+    kind: 'video' | 'audiobook';
+    /** Whether this file gets a decode test: every video, and the first part of each audiobook. */
+    decodeTest: boolean;
+}
+
+/** The library plus the resume state that orders the work. */
+export interface AnalysisLibraryState extends AnalysedLibrary {
+    watchProgress: { [parsedPath: string]: unknown };
+    listenProgress: { [folderKey: string]: unknown };
+}
+
+/**
+ * Every file analysis covers, most likely to be played next first: in progress (a resume point),
+ * then most recently opened, then most recently added. Items carried forward as `unavailable` are
+ * left out (their storage is unplugged); audiobook parts follow their book.
+ */
+export function listAnalysisFiles(lib: AnalysisLibraryState): AnalysisFile[] {
+    type Entry = { files: AnalysisFile[]; inProgress: boolean; lastOpened: number; firstDetected: number };
+    const entries: Entry[] = [];
+    const video = (m: IMediaObject): Entry => ({
+        files: [{ parsedPath: m.parsedPath, uri: m.path, kind: 'video', decodeTest: true }],
+        inProgress: lib.watchProgress[m.parsedPath] !== undefined,
+        lastOpened: m.lastOpened ?? 0,
+        firstDetected: m.firstDetected ?? 0,
+    });
+    for (const show of Object.values(lib.mediaLibrary)) {
+        if (show.unavailable) continue;
+        for (const season of Object.values(show.seasons)) {
+            for (const ep of Object.values(season.episodes)) if (!ep.unavailable) entries.push(video(ep));
+        }
+    }
+    for (const m of lib.movies) if (!m.unavailable) entries.push(video(m));
+    for (const v of lib.personal) if (!v.unavailable) entries.push(video(v));
+    for (const book of lib.audiobooks) {
+        if (book.unavailable) continue;
+        const parts = audioPartFiles(book.files);
+        if (parts.length === 0) continue;
+        entries.push({
+            files: parts.map((p, i) => ({ parsedPath: p.parsedPath, uri: p.path, kind: 'audiobook', decodeTest: i === 0 })),
+            inProgress: lib.listenProgress[book.folderKey] !== undefined,
+            lastOpened: book.lastOpened ?? 0,
+            firstDetected: book.firstDetected ?? 0,
+        });
+    }
+    entries.sort((a, b) =>
+        Number(b.inProgress) - Number(a.inProgress) || b.lastOpened - a.lastOpened || b.firstDetected - a.firstDetected);
+    const seen = new Set<string>();
+    const out: AnalysisFile[] = [];
+    for (const e of entries) {
+        for (const f of e.files) {
+            if (seen.has(f.parsedPath)) continue;
+            seen.add(f.parsedPath);
+            out.push(f);
+        }
+    }
+    return out;
+}
+
+/** What is left to do, per stage, in work order. */
+export interface AnalysisWork {
+    /** Never probed, or the last probe could not open the file (retried: storage may be back). */
+    probe: AnalysisFile[];
+    /** Probed and readable, with no verdicts from this device. */
+    check: AnalysisFile[];
+    /** Decode-test candidates without a decode test on this device (including ones not yet checked). */
+    decode: AnalysisFile[];
+}
+
+const probeOk = (p: IMediaProbe | undefined): boolean => !!p && !p.error && p.tracks.length > 0;
+
+/**
+ * Splits `files` into the work each stage still has, given what is stored. `deviceProfile` null
+ * (not known yet) treats every check as missing.
+ */
+export function planAnalysisWork(
+    files: readonly AnalysisFile[],
+    probes: ProbeMap,
+    checks: PlaybackCheckMap,
+    deviceProfile: string | null,
+): AnalysisWork {
+    const work: AnalysisWork = { probe: [], check: [], decode: [] };
+    for (const f of files) {
+        const probe = probes[f.parsedPath];
+        const check = checks[f.parsedPath];
+        const current = !!check && check.deviceProfile === deviceProfile;
+        if (!probe || probe.error === 'unreadable') work.probe.push(f);
+        else if (probeOk(probe) && !current) work.check.push(f);
+        // A file that turns out unreadable or unsupported gets no decode test; until probed it might.
+        if (f.decodeTest && (!probe || probeOk(probe)) && !(current && check.decodeTest)) work.decode.push(f);
+    }
+    return work;
+}
+
+/** Items per stage still to run for `work`: files still to probe will also need a check. */
+export function workCounts(work: AnalysisWork): Record<AnalysisStage, number> {
+    return { probe: work.probe.length, check: work.probe.length + work.check.length, decode: work.decode.length };
 }

@@ -1,0 +1,256 @@
+import { configureStore } from '@reduxjs/toolkit';
+import type { DecodeTestOptions, DecodeTestResult, ProbeResult, ProbeTrack } from '@modules/zibo-media-analysis';
+import { BACKGROUND_DECODE_BUDGET, LibraryAnalysisService, RECLAIM_RETRY_MS, decodeSummary } from '@/scripts/LibraryAnalysisService';
+import type { AnalysisNative } from '@/scripts/LibraryAnalysisService';
+import { setLibrarySink } from '@/scripts/librarySink';
+import type { LibrarySink } from '@/scripts/librarySink';
+import type { IMediaObject } from '@/scripts/libraryUtils';
+import libraryReducer, { setMovies, setPlaybackChecks } from '@/store/libraryReducer';
+import scanReducer from '@/store/scanReducer';
+import settingsReducer, { setLibraryAnalysis } from '@/store/settingsReducer';
+
+jest.mock('@modules/zibo-media-analysis', () => ({ ZiboMediaAnalysis: null }));
+jest.mock('@/scripts/Logger', () => ({
+  logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}));
+
+const makeStore = () => configureStore({
+  reducer: { libraryReducer, settingsReducer, scanReducer },
+  middleware: (getDefault) => getDefault({ serializableCheck: false, immutableCheck: false }),
+});
+
+const movie = (name: string, firstDetected = 0): IMediaObject => ({
+  ids: { tvdb: null, imdb: null, tmdb: null }, episodeNumber: 0, title: name, filename: `${name}.mkv`,
+  path: `content://${name}.mkv`, parsedPath: `${name}.mkv`, isDirectory: false, poster: '', firstDetected,
+});
+
+const tracks: ProbeTrack[] = [
+  { index: 0, kind: 'video', kindIndex: 0, mimeType: 'video/avc', isDefault: true, isForced: false },
+  { index: 1, kind: 'audio', kindIndex: 0, mimeType: 'audio/ac3', isDefault: true, isForced: false },
+  { index: 2, kind: 'audio', kindIndex: 1, mimeType: 'audio/mpeg-L2', isDefault: false, isForced: false },
+];
+const probeOk = (uri: string): ProbeResult => ({ ok: true, container: 'video/x-matroska', durationSeconds: 60, sizeBytes: uri.length, lastModifiedMs: 1, wallMs: 5, tracks });
+const decodeOk = (): DecodeTestResult => ({
+  audio: { ok: true, allZero: false, peak: 0.5, decodedSeconds: 2, wallMs: 100, realtimeFactor: 20 },
+  video: { ok: true, frames: 25, decodedSeconds: 1, wallMs: 200, realtimeFactor: 3 },
+  wallMs: 400,
+});
+
+/** A fake native module; each call is recorded, results come from the overridable functions. */
+function fakeNative() {
+  const calls: string[] = [];
+  const decodeOptions: DecodeTestOptions[] = [];
+  let profileHash = 'dev-a';
+  const native = {
+    calls,
+    decodeOptions,
+    setProfile(p: string) { profileHash = p; },
+    probeImpl: async (uri: string): Promise<ProbeResult> => probeOk(uri),
+    decodeImpl: async (_uri: string): Promise<DecodeTestResult> => decodeOk(),
+    supportFor: (t: { index: number }) => (t.index === 1 ? 'unsupported-subtype' : 'handled') as 'handled' | 'unsupported-subtype',
+    keepScreenOn: [] as boolean[],
+    cancelled: 0,
+    api: null as unknown as AnalysisNative,
+  };
+  native.api = {
+    deviceProfile: jest.fn(async () => ({ profileHash })) as unknown as AnalysisNative['deviceProfile'],
+    probe: jest.fn(async (uri: string) => { calls.push(`probe ${uri}`); return native.probeImpl(uri); }),
+    checkSupport: jest.fn(async (ts: ProbeTrack[]) => {
+      calls.push('check');
+      return { verdicts: ts.map((t) => ({ index: t.index, support: native.supportFor(t), supported: true })), wallMs: 1 };
+    }),
+    decodeTest: jest.fn(async (uri: string, opts: DecodeTestOptions) => { calls.push(`decode ${uri}`); decodeOptions.push(opts); return native.decodeImpl(uri); }),
+    cancel: jest.fn(() => { native.cancelled++; }),
+    setKeepScreenOn: jest.fn((on: boolean) => { native.keepScreenOn.push(on); }),
+  };
+  return native;
+}
+
+describe('LibraryAnalysisService', () => {
+  let store: ReturnType<typeof makeStore>;
+  let native: ReturnType<typeof fakeNative>;
+  let service: LibraryAnalysisService;
+  const lib = () => store.getState().libraryReducer;
+
+  beforeEach(() => {
+    store = makeStore();
+    setLibrarySink(store as unknown as LibrarySink);
+    native = fakeNative();
+    service = new LibraryAnalysisService(native.api);
+    store.dispatch(setLibraryAnalysis({ compatibility: true }));
+  });
+
+  afterEach(() => {
+    service.stop();
+    setLibrarySink(null);
+    jest.useRealTimers();
+  });
+
+  it('does nothing while analysis is off or without the native module', async () => {
+    store.dispatch(setMovies([movie('a')]));
+    store.dispatch(setLibraryAnalysis({ compatibility: false }));
+    await service.run();
+    expect(native.calls).toEqual([]);
+    expect(new LibraryAnalysisService(null).available).toBe(false);
+    store.dispatch(setLibraryAnalysis({ compatibility: true }));
+    await new LibraryAnalysisService(null).run();
+    expect(lib().probes).toEqual({});
+  });
+
+  it('probes, checks and decode-tests every file, stage by stage, and records timings', async () => {
+    store.dispatch(setMovies([movie('a', 1), movie('b', 2)]));
+    await service.run();
+
+    expect(native.calls).toEqual(['probe content://b.mkv', 'probe content://a.mkv', 'check', 'check', 'decode content://b.mkv', 'decode content://a.mkv']);
+    expect(Object.keys(lib().probes).sort()).toEqual(['a.mkv', 'b.mkv']);
+    expect(lib().probes['a.mkv'].fingerprint).toBe('15:1');
+    // The AC-3 track is unsupported here, so the player (and the decode test) takes the MP2 one.
+    expect(native.decodeOptions[0]).toEqual({ audioTrack: 1, videoTrack: 0 });
+    expect(lib().playbackChecks['a.mkv']).toEqual({
+      deviceProfile: 'dev-a', checkedAt: expect.any(Number),
+      support: { 0: 'handled', 1: 'unsupported-subtype', 2: 'handled' },
+      decodeTest: { audioTrack: 1, audioOk: true, videoTrack: 0, videoOk: true, videoSpeed: 3 },
+    });
+    const timings = store.getState().settingsReducer.libraryAnalysisTimings!;
+    expect(timings.deviceProfile).toBe('dev-a');
+    expect(Object.keys(timings.stages).sort()).toEqual(['check', 'decode', 'probe']);
+    expect(timings.stages.probe!.count).toBe(2);
+    expect(store.getState().scanReducer.analysisProgress.running).toBe(false);
+    expect(service.isRunning).toBe(false);
+
+    // Nothing left: a second run makes no native calls past the device profile.
+    native.calls.length = 0;
+    await service.run();
+    expect(native.calls).toEqual([]);
+  });
+
+  it('keeps the screen on only for a foreground run', async () => {
+    store.dispatch(setMovies([movie('a')]));
+    await service.run();
+    expect(native.keepScreenOn).toEqual([]);
+    store.dispatch(setMovies([movie('b')]));
+    await service.run({ foreground: true });
+    expect(native.keepScreenOn).toEqual([true, false]);
+  });
+
+  it('decode-tests at most the budget in the background, everything in the foreground', async () => {
+    const movies = Array.from({ length: BACKGROUND_DECODE_BUDGET + 3 }, (_, i) => movie(`m${i}`, i));
+    store.dispatch(setMovies(movies));
+    await service.run();
+    expect(native.calls.filter((c) => c.startsWith('decode'))).toHaveLength(BACKGROUND_DECODE_BUDGET);
+    expect(Object.keys(lib().playbackChecks)).toHaveLength(movies.length); // every file still checked
+    native.calls.length = 0;
+    await service.run({ foreground: true });
+    expect(native.calls.filter((c) => c.startsWith('decode'))).toHaveLength(3);
+  });
+
+  it('retries a failed open but not a lasting failure', async () => {
+    store.dispatch(setMovies([movie('locked'), movie('avi')]));
+    native.probeImpl = async (uri) => uri.includes('locked')
+      ? { ok: false, error: 'unreadable', tracks: [], wallMs: 1 }
+      : { ok: false, error: 'unsupported-container', tracks: [], wallMs: 1 };
+    await service.run();
+    expect(lib().probes['avi.mkv'].error).toBe('unsupported-container');
+    expect(native.calls.filter((c) => c.startsWith('decode') || c === 'check')).toEqual([]);
+    native.calls.length = 0;
+    await service.run();
+    expect(native.calls).toEqual(['probe content://locked.mkv']);
+  });
+
+  it('records an empty decode test when the player has no track to try', async () => {
+    store.dispatch(setMovies([movie('a')]));
+    native.supportFor = () => 'unsupported-subtype';
+    await service.run();
+    expect(native.calls.some((c) => c.startsWith('decode'))).toBe(false);
+    expect(lib().playbackChecks['a.mkv'].decodeTest).toEqual({});
+  });
+
+  it('stops at the next file when paused, and carries on after resume', async () => {
+    jest.useFakeTimers();
+    store.dispatch(setMovies([movie('a', 2), movie('b', 1)]));
+    native.probeImpl = async (uri) => {
+      if (uri.includes('a')) service.pause('playback');
+      return probeOk(uri);
+    };
+    await service.run();
+    expect(native.calls).toEqual(['probe content://a.mkv']);
+    expect(native.cancelled).toBe(1);
+    expect(Object.keys(lib().probes)).toEqual(['a.mkv']); // finished work is kept
+
+    await service.run(); // still paused
+    expect(native.calls).toHaveLength(1);
+
+    native.probeImpl = async (uri) => probeOk(uri);
+    service.resume('playback');
+    await jest.runOnlyPendingTimersAsync();
+    expect(native.calls).toContain('probe content://b.mkv');
+    expect(lib().playbackChecks['b.mkv'].decodeTest).toBeDefined();
+  });
+
+  it('treats a cancelled native call as a stop', async () => {
+    store.dispatch(setMovies([movie('a'), movie('b')]));
+    native.probeImpl = async () => { throw Object.assign(new Error('cancelled'), { code: 'ERR_CANCELLED' }); };
+    await service.run();
+    expect(native.calls).toHaveLength(1);
+    expect(lib().probes).toEqual({});
+    expect(service.isRunning).toBe(false);
+  });
+
+  it('records nothing for a reclaimed decoder and retries later', async () => {
+    jest.useFakeTimers();
+    store.dispatch(setMovies([movie('a', 2), movie('b', 1)]));
+    native.decodeImpl = async () => ({ ...decodeOk(), video: { ok: false, reclaimed: true, frames: 0, decodedSeconds: 0, wallMs: 1, realtimeFactor: 0 } });
+    await service.run();
+    expect(native.calls.filter((c) => c.startsWith('decode'))).toEqual(['decode content://a.mkv']);
+    expect(lib().playbackChecks['a.mkv'].decodeTest).toBeUndefined();
+
+    native.decodeImpl = async () => decodeOk();
+    native.calls.length = 0;
+    await jest.advanceTimersByTimeAsync(RECLAIM_RETRY_MS);
+    expect(native.calls).toEqual(['decode content://a.mkv', 'decode content://b.mkv']);
+    expect(lib().playbackChecks['a.mkv'].decodeTest?.videoOk).toBe(true);
+  });
+
+  it('drops verdicts from another device and checks again', async () => {
+    store.dispatch(setMovies([movie('a')]));
+    await service.run();
+    expect(lib().playbackChecks['a.mkv'].deviceProfile).toBe('dev-a');
+
+    native.setProfile('dev-b');
+    const fresh = new LibraryAnalysisService(native.api);
+    native.calls.length = 0;
+    await fresh.run();
+    expect(native.calls).toEqual(['check', 'decode content://a.mkv']); // no re-probe: facts are device-independent
+    expect(lib().playbackChecks['a.mkv'].deviceProfile).toBe('dev-b');
+  });
+
+  it('only decode-tests files checked on this device', async () => {
+    store.dispatch(setMovies([movie('a')]));
+    store.dispatch(setPlaybackChecks({ 'a.mkv': { deviceProfile: 'dev-a', checkedAt: 1, support: { 0: 'handled' } } }));
+    native.api.checkSupport = jest.fn(async () => { throw new Error('boom'); });
+    await service.run();
+    // The stored check is current, so no check runs; the decode test still uses it.
+    expect(native.calls).toEqual(['probe content://a.mkv', 'decode content://a.mkv']);
+  });
+
+  it('starts after a scan ends, never during one', () => {
+    jest.useFakeTimers();
+    const run = jest.spyOn(service, 'run').mockResolvedValue();
+    service.onScanningChanged(true);
+    jest.runOnlyPendingTimers();
+    expect(run).not.toHaveBeenCalled();
+    service.onScanningChanged(false);
+    jest.runOnlyPendingTimers();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('decodeSummary', () => {
+  it('stores what passed, and leaves an inconclusive video undecided', () => {
+    expect(decodeSummary(decodeOk(), 0, 0)).toEqual({ audioTrack: 0, audioOk: true, videoTrack: 0, videoOk: true, videoSpeed: 3 });
+    const silent: DecodeTestResult = { ...decodeOk(), audio: { ...decodeOk().audio!, allZero: true } };
+    expect(decodeSummary(silent, 1, undefined)).toEqual({ audioTrack: 1, audioOk: false });
+    const slow: DecodeTestResult = { video: { ok: false, inconclusive: true, frames: 2, decodedSeconds: 0.1, wallMs: 9000, realtimeFactor: 0.01 }, wallMs: 9000 };
+    expect(decodeSummary(slow, undefined, 0)).toEqual({ videoTrack: 0 });
+  });
+});
