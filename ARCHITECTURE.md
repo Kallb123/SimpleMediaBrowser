@@ -303,7 +303,8 @@ Redux Toolkit with three slices, combined in `store/store.ts`:
   `mediaOverrides` (user edits, keyed by namespaced string — see §7), `watched`
   (files marked watched/listened — see §6), `listenProgress` (audiobook resume
   points — see §6), `watchProgress` (video resume points — see §6), `fileDurations` (file
-  lengths — see §6) and the legacy `thumbnails` map. Everything in this slice is persisted (see below).
+  lengths — see §6), the library analysis data `probes` / `playbackChecks` / `loudness` (see §6)
+  and the legacy `thumbnails` map. Everything in this slice is persisted (see below).
   Besides the usual reducers it handles `applyLibraryActions(actions[])`, which
   applies several library actions as one dispatch (one subscriber
   notification) — used by `MetadataService` to batch enrichment updates.
@@ -330,8 +331,8 @@ roughly 2,000 episodes):
   `meta` (the `version` row marks the store as initialised), `shows` (one
   JSON row per show, keyed by show name) and `kv` (one JSON row each for
   `movies`, `audiobooks`, `mediaOverrides`, `thumbnails`, `watched`, `listenProgress`, `watchProgress`,
-  `personal`, `personalFolderPosters`, `fileDurations`).
-  `watched`, `listenProgress`, `watchProgress`, `personal`, `personalFolderPosters` and `fileDurations` were added without a `LIBRARY_STORE_VERSION` bump: a
+  `personal`, `personalFolderPosters`, `fileDurations`, `probes`, `playbackChecks`, `loudness`).
+  `watched`, `listenProgress`, `watchProgress`, `personal`, `personalFolderPosters`, `fileDurations` and the three analysis rows were added without a `LIBRARY_STORE_VERSION` bump: a
   store from before them simply lacks the row, which loads as empty and is created on the next save, and older apps ignore
   rows they don't know. Redux still holds
   the whole library in memory (same slice, reducers and selectors);
@@ -560,6 +561,20 @@ Defined across `store/libraryReducer.ts`, `store/settingsReducer.ts`, and
   `watched` so rescans keep it, and is not in the JSON backup (it is re-derived). `DurationPill`
   (inside `PosterBox`, file cells only — a folder's bottom-right corner holds its count badge)
   selects just its own entry and shows `formatMinutes` (e.g. "42 min").
+
+- **Library analysis data** (`docs/library-analysis-plan.md` §9; types and pure helpers in
+  `scripts/libraryAnalysis.ts`). `probes` (`{ [parsedPath]: IMediaProbe }`: container, duration,
+  tracks, and a `fingerprint` of size + last-modified from the native `probe` / `fileStat`),
+  `playbackChecks` (`{ [parsedPath]: IPlaybackCheck }`: Media3's format support per track and
+  decode-test results, tagged with the `deviceProfile` that made them) and `loudness`
+  (`{ [itemKey]: ILoudnessEntry }`, keyed like `mediaOverrides`, filled from M5). They sit beside
+  the scanned objects so rescans keep them; after a completed scan `FileScanner` dispatches
+  `pruneLibraryAnalysis`, which drops entries for files and items no longer in the library
+  (`unavailable` items still count). A probe with a new fingerprint drops that file's check;
+  `retainPlaybackChecksFor(profile)` drops checks from another device. The JSON backup carries
+  `probes` and `loudness` ("Library analysis" switch), never `playbackChecks`. Subtitle files
+  next to a video are a scan fact, stored on the scanned object as `sidecarSubtitles`
+  (`sidecarSubtitleNames` in `libraryUtils.ts`).
 
 Provider/data-source resolution follows a strict override chain, applied
 consistently in `MetadataService` and the UI: **per-item override →

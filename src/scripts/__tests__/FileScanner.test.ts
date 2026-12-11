@@ -2,7 +2,7 @@ import { configureStore } from '@reduxjs/toolkit';
 import { createVideoPlayer } from 'expo-video';
 import { FileScanner } from '@/scripts/FileScanner';
 import type { SmbJsonData } from '@/scripts/SmbTypes';
-import libraryReducer, { setPersonal, setPersonalFolderPosters } from '@/store/libraryReducer';
+import libraryReducer, { setFileDurations, setLoudnessEntries, setPersonal, setPersonalFolderPosters, setPlaybackChecks, setProbes } from '@/store/libraryReducer';
 import scanReducer from '@/store/scanReducer';
 import settingsReducer, { setEnablePosterFetching, setEnableThumbnailGeneration, setTmdbApiKey } from '@/store/settingsReducer';
 import type { IMediaSource } from '@/store/settingsReducer';
@@ -1084,5 +1084,77 @@ describe('FileScanner.scanAllSources (durations)', () => {
     probed.length = 0;
     await scan();
     expect(probed).toEqual([]);
+  });
+});
+
+describe('FileScanner.scanAllSources (library analysis data and sidecar subtitles)', () => {
+  const ROOT = 'content://tree/films';
+  const makeStore = () => configureStore({
+    reducer: { libraryReducer, settingsReducer, scanReducer },
+    middleware: (getDefault) => getDefault({ serializableCheck: false, immutableCheck: false }),
+  });
+  let store: ReturnType<typeof makeStore>;
+  const lib = () => store.getState().libraryReducer;
+  const child = (dir: string, name: string) => `${dir}/${encodeURIComponent(name)}`;
+  const addDir = (dir: string, names: string[]) => mockFs.dirs.set(dir, names.map((n) => child(dir, n)));
+  const parsed = (uri: string) => decodeURIComponent(uri);
+  const FILM = child(child(ROOT, 'Film (2020)'), 'Film.mkv');
+  const OTHER = child(ROOT, 'Other.mkv');
+  const CLIP = child(ROOT, 'Clip.mp4');
+  const DELETED = child(ROOT, 'Deleted.mkv');
+  const probe = { fingerprint: '1:1', probedAt: 1, tracks: [] };
+  const check = { deviceProfile: 'dev', checkedAt: 1, support: {} };
+  const loud = { lufs: -23, peakDbfs: -1, spreadLu: 0, mode: 'sampled' as const, track: 0, fingerprint: '1:1', measuredAt: 1 };
+  const scan = () => new FileScanner().scanAllSources([{ uri: ROOT, contentType: 'movie' } as IMediaSource]);
+  const movie = (uri: string) => lib().movies.find((m) => m.path === uri);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockFs.dirs.clear();
+    mockFs.texts.clear();
+    mockFs.existing.clear();
+    store = makeStore();
+    setLibrarySink(store as unknown as LibrarySink);
+    store.dispatch(setEnablePosterFetching(false));
+    // Known lengths, so the scan's duration step doesn't need video players.
+    store.dispatch(setFileDurations(Object.fromEntries([FILM, OTHER, CLIP].map((u) => [parsed(u), 60]))));
+    addDir(ROOT, ['Film (2020)', 'Other.mkv', 'Clip.mp4', 'Clip.srt', 'Clip.en.forced.ass', 'notes.txt']);
+    addDir(child(ROOT, 'Film (2020)'), ['Film.mkv', 'English.srt', 'Film.de.srt', 'poster.jpg']);
+  });
+
+  afterEach(() => {
+    setLibrarySink(null);
+  });
+
+  it('records the subtitle files beside each video', async () => {
+    await scan();
+    expect(movie(FILM)?.sidecarSubtitles).toEqual(['English.srt', 'Film.de.srt']);
+    expect(movie(CLIP)?.sidecarSubtitles).toEqual(['Clip.srt', 'Clip.en.forced.ass']);
+    expect(movie(OTHER)).not.toHaveProperty('sidecarSubtitles');
+  });
+
+  it('keeps analysis data of files still in the library and drops the rest', async () => {
+    store.dispatch(setProbes({ [parsed(FILM)]: probe, [parsed(OTHER)]: probe, [parsed(DELETED)]: probe }));
+    store.dispatch(setPlaybackChecks({ [parsed(FILM)]: check, [parsed(DELETED)]: check }));
+    store.dispatch(setLoudnessEntries({ [`movie:${parsed(FILM)}`]: loud, [`movie:${parsed(DELETED)}`]: loud }));
+
+    await scan();
+
+    expect(Object.keys(lib().probes).sort()).toEqual([parsed(FILM), parsed(OTHER)].sort());
+    expect(Object.keys(lib().playbackChecks)).toEqual([parsed(FILM)]);
+    expect(Object.keys(lib().loudness)).toEqual([`movie:${parsed(FILM)}`]);
+  });
+
+  it('keeps the data of items whose source could not be read (storage unplugged)', async () => {
+    await scan();
+    store.dispatch(setProbes({ [parsed(FILM)]: probe }));
+    store.dispatch(setLoudnessEntries({ [`movie:${parsed(FILM)}`]: loud }));
+    mockFs.dirs.delete(ROOT);
+
+    await scan();
+
+    expect(movie(FILM)?.unavailable).toBe(true);
+    expect(Object.keys(lib().probes)).toEqual([parsed(FILM)]);
+    expect(Object.keys(lib().loudness)).toEqual([`movie:${parsed(FILM)}`]);
   });
 });

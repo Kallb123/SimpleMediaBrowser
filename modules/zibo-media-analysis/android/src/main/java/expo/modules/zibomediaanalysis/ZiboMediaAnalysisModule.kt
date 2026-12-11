@@ -77,6 +77,12 @@ class ZiboMediaAnalysisModule : Module() {
       }
     }
 
+    AsyncFunction("fileStat") { uri: String, promise: Promise ->
+      runAsync(promise, resetCancel = false) {
+        MediaProbe(context, cancelToken).stat(uri)
+      }
+    }
+
     AsyncFunction("checkSupport") { tracks: List<Map<String, Any?>>, promise: Promise ->
       runAsync(promise) {
         SupportChecker(context, MediaProbe(context, cancelToken)).checkFacts(tracks)

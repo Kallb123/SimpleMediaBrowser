@@ -136,6 +136,7 @@ done.
 | In-app video playback / controls / resume / tracks | `src/app/videoplayer.tsx`, `src/components/VideoControls.tsx`, `src/scripts/VideoProgressTracker.ts`, `src/scripts/videoProgress.ts`, `src/hooks/useVideoTracks.ts`, ARCHITECTURE.md §13 |
 | App-wide logging | `src/scripts/Logger.ts`, `src/app/(drawer)/logs.tsx` |
 | Library analysis M0 spike (native probe / support check / loudness, Analysis lab) | `modules/zibo-media-analysis/`, `src/scripts/analysisLab.ts`, `src/app/analysislab.tsx`, `docs/library-analysis-m0.md` |
+| Library analysis stored data (probes, playback checks, loudness; prune on rescan) | `src/scripts/libraryAnalysis.ts`, `src/store/libraryReducer.ts`, `docs/library-analysis-plan.md` §9, ARCHITECTURE.md §6 |
 
 ## Notes for future edits to this file
 

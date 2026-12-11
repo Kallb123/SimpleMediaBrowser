@@ -4,7 +4,7 @@ import { createVideoPlayer } from "expo-video";
 import type { VideoThumbnail } from "expo-video";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { librarySink } from "@/scripts/librarySink";
-import { setFileDurations, setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster } from "@/store/libraryReducer";
+import { pruneLibraryAnalysis, setFileDurations, setMediaLibrary, setMovies, setAudiobooks, setPersonal, setPersonalFolderPosters, mergeEpisodeBatch, appendMovieBatch, updateShowPoster, setMoviePoster } from "@/store/libraryReducer";
 import type { IMediaLibrary, IMediaAudiobook, IAudiobookFile, MergeEpisodePayload } from "@/store/libraryReducer";
 import { setIsScanning } from "@/store/scanReducer";
 import type { IMediaSource } from "@/store/settingsReducer";
@@ -12,7 +12,7 @@ import { scanProgressDispatcher } from "@/scripts/scanProgressDispatcher";
 import { logger } from "@/scripts/Logger";
 import { thumbnailCache } from "@/scripts/thumbnailCache";
 import { MetadataService } from "@/scripts/MetadataService";
-import { AUDIO_EXTENSIONS, NON_DIRECTORY_EXTENSIONS, audioPartFiles, VIDEO_EXTENSIONS, episodeKeyFor, isMediaFile, normalizeShowName, parseFilename, parseFromPath, unnumberedEpisodeKey } from "@/scripts/libraryUtils";
+import { AUDIO_EXTENSIONS, NON_DIRECTORY_EXTENSIONS, audioPartFiles, VIDEO_EXTENSIONS, episodeKeyFor, isMediaFile, normalizeShowName, parseFilename, parseFromPath, sidecarSubtitleNames, unnumberedEpisodeKey } from "@/scripts/libraryUtils";
 import type { IMediaObject, ParsedMetadata, dataSources } from "@/scripts/libraryUtils";
 import { extractYoutubeId, matchPersonalSidecars, parseYtDlpInfoJson, personalFolderKey, personalTitleFromFilename } from "@/scripts/personalLibrary";
 import type { IPersonalVideo } from "@/scripts/personalLibrary";
@@ -661,6 +661,11 @@ export class FileScanner {
         librarySink.dispatch(setAudiobooks(audiobooks));
         librarySink.dispatch(setPersonal(personal));
         librarySink.dispatch(setPersonalFolderPosters(Object.fromEntries(personalFolderPosterMap)));
+        // Library analysis data is keyed by file / item beside the scanned objects, so it survives
+        // the rebuild above; only what belongs to files no longer in the library is dropped
+        // (unavailable items carried forward above count as still there). A changed file keeps its
+        // probe until analysis sees the new fingerprint and re-probes it.
+        librarySink.dispatch(pruneLibraryAnalysis());
         logger.log('FileScanner', `Scan complete. Total media files dispatched: ${allScanUris.length}`);
 
         // Enrich library with metadata posters if any provider key is configured.
@@ -1100,6 +1105,14 @@ export class FileScanner {
         // over this directory's entries so that we can fan them out in parallel
         // after processing all files at the current level.
         const subdirs: { uri: string; pathParts: string[] }[] = [];
+        // Every filename in this folder, for matching subtitle files to the videos beside them.
+        // Audiobook sources have no use for it.
+        const siblingNames = streamState.sourceType === 'audiobook'
+            ? []
+            : contents.map((entry) => {
+                const decoded = decodeURIComponent(entry);
+                return decoded.substring(decoded.lastIndexOf('/') + 1);
+            });
 
         for (let i = 0; i < contents.length; i++) {
             const resolvedUri = contents[i];
@@ -1120,6 +1133,8 @@ export class FileScanner {
                     relativePathParts,
                     poster: '',
                 };
+                const subtitles = sidecarSubtitleNames(filename, siblingNames);
+                if (subtitles.length > 0) file.sidecarSubtitles = subtitles;
                 result.push(file);
                 // Add to the streaming batch so the UI can show this item
                 // before the full collection pass completes.
@@ -1345,6 +1360,8 @@ export class FileScanner {
                 };
                 const youtubeId = extractYoutubeId(name);
                 if (youtubeId) video.youtubeId = youtubeId;
+                const subtitles = sidecarSubtitleNames(name, siblingNames);
+                if (subtitles.length > 0) video.sidecarSubtitles = subtitles;
                 await this.applyPersonalSidecars(video, siblingNames, uriByName);
                 state.videos.push(video);
 

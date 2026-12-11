@@ -321,6 +321,7 @@ export default function SettingsPrompt() {
   const [exportIncludeOverrides, setExportIncludeOverrides] = useState(true);
   const [exportIncludeWatched, setExportIncludeWatched] = useState(true);
   const [exportIncludeMatches, setExportIncludeMatches] = useState(true);
+  const [exportIncludeAnalysis, setExportIncludeAnalysis] = useState(true);
 
   const dispatch = useDispatch();
   const settingsPassword = useSelector(selectPassword);
@@ -870,8 +871,9 @@ export default function SettingsPrompt() {
         includeOverrides: exportIncludeOverrides,
         includeWatched: exportIncludeWatched,
         includeMatches: exportIncludeMatches,
+        includeAnalysis: exportIncludeAnalysis,
       };
-      if (!options.includeSettings && !options.includeOverrides && !options.includeWatched && !options.includeMatches) {
+      if (!options.includeSettings && !options.includeOverrides && !options.includeWatched && !options.includeMatches && !options.includeAnalysis) {
         Alert.alert('Nothing to export', 'Please select at least one section to include in the export.');
         return;
       }
@@ -884,7 +886,7 @@ export default function SettingsPrompt() {
       }
       logger.warn('Settings', 'JSON export failed', e);
     }
-  }, [exportIncludeSettings, exportIncludeOverrides, exportIncludeWatched, exportIncludeMatches]);
+  }, [exportIncludeSettings, exportIncludeOverrides, exportIncludeWatched, exportIncludeMatches, exportIncludeAnalysis]);
 
   const handleImportJson = useCallback(async () => {
     try {
@@ -1384,6 +1386,7 @@ export default function SettingsPrompt() {
             <SwitchRow label="Overrides" description="Custom titles, sort titles" value={exportIncludeOverrides} onValueChange={setExportIncludeOverrides} />
             <SwitchRow label="Watched marks & playback progress" value={exportIncludeWatched} onValueChange={setExportIncludeWatched} />
             <SwitchRow label="Matches" description="TMDB/TVDB IDs, episode names" value={exportIncludeMatches} onValueChange={setExportIncludeMatches} />
+            <SwitchRow label="Library analysis" description="File checks and loudness levels" value={exportIncludeAnalysis} onValueChange={setExportIncludeAnalysis} />
             <ActionRow
               title="📤 Export app state to JSON"
               description="Saves the selected data to a JSON file in a folder you choose."

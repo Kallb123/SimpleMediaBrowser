@@ -4,6 +4,7 @@ import type { IMediaLibrary, IMediaShow, IMediaAudiobook, IMediaOverride, IListe
 import type { IMediaObject } from '@/scripts/libraryUtils';
 import type { IPersonalVideo } from '@/scripts/personalLibrary';
 import { logger } from '@/scripts/Logger';
+import type { LoudnessMap, PlaybackCheckMap, ProbeMap } from '@/scripts/libraryAnalysis';
 
 const TAG = 'LibraryStore';
 
@@ -32,6 +33,12 @@ export interface PersistedLibrary {
     watchProgress: { [parsedPath: string]: IWatchProgress };
     /** File lengths in seconds: file `parsedPath` → duration (see `libraryReducer`). */
     fileDurations: { [parsedPath: string]: number };
+    /** Library analysis facts per file `parsedPath` (see `scripts/libraryAnalysis.ts`). */
+    probes: ProbeMap;
+    /** This device's playback verdicts per file `parsedPath`. */
+    playbackChecks: PlaybackCheckMap;
+    /** Loudness per item key. */
+    loudness: LoudnessMap;
 }
 
 export const EMPTY_PERSISTED_LIBRARY: PersistedLibrary = Object.freeze({
@@ -46,6 +53,9 @@ export const EMPTY_PERSISTED_LIBRARY: PersistedLibrary = Object.freeze({
     listenProgress: Object.freeze({}),
     watchProgress: Object.freeze({}),
     fileDurations: Object.freeze({}),
+    probes: Object.freeze({}),
+    playbackChecks: Object.freeze({}),
+    loudness: Object.freeze({}),
 });
 
 /**
@@ -68,20 +78,23 @@ export function pickPersistedLibrary(state: Partial<Record<string, unknown>> | n
         listenProgress: (s.listenProgress as PersistedLibrary['listenProgress'] | undefined) ?? EMPTY_PERSISTED_LIBRARY.listenProgress,
         watchProgress: (s.watchProgress as PersistedLibrary['watchProgress'] | undefined) ?? EMPTY_PERSISTED_LIBRARY.watchProgress,
         fileDurations: (s.fileDurations as PersistedLibrary['fileDurations'] | undefined) ?? EMPTY_PERSISTED_LIBRARY.fileDurations,
+        probes: (s.probes as PersistedLibrary['probes'] | undefined) ?? EMPTY_PERSISTED_LIBRARY.probes,
+        playbackChecks: (s.playbackChecks as PersistedLibrary['playbackChecks'] | undefined) ?? EMPTY_PERSISTED_LIBRARY.playbackChecks,
+        loudness: (s.loudness as PersistedLibrary['loudness'] | undefined) ?? EMPTY_PERSISTED_LIBRARY.loudness,
     };
 }
 
 // ── Database abstraction ──────────────────────────────────────────────────────
 
 /** Whole-collection keys stored in the `kv` table, one JSON document each. */
-const KV_KEYS = ['movies', 'audiobooks', 'mediaOverrides', 'thumbnails', 'watched', 'listenProgress', 'watchProgress', 'fileDurations', 'personal', 'personalFolderPosters'] as const;
+const KV_KEYS = ['movies', 'audiobooks', 'mediaOverrides', 'thumbnails', 'watched', 'listenProgress', 'watchProgress', 'fileDurations', 'personal', 'personalFolderPosters', 'probes', 'playbackChecks', 'loudness'] as const;
 
 /**
  * kv keys added after the first release of this layout. Stores written by an older
  * app lack them, which is expected (not worth a warning) and needs no version bump:
  * the row is simply created on the next save, and older apps ignore rows they don't know.
  */
-const KV_KEYS_ADDED_LATER: ReadonlySet<string> = new Set(['watched', 'listenProgress', 'watchProgress', 'fileDurations', 'personal', 'personalFolderPosters']);
+const KV_KEYS_ADDED_LATER: ReadonlySet<string> = new Set(['watched', 'listenProgress', 'watchProgress', 'fileDurations', 'personal', 'personalFolderPosters', 'probes', 'playbackChecks', 'loudness']);
 
 /** Everything {@link LibraryDb.readAll} returns: raw rows, parsed and validated by {@link LibraryStore.load}. */
 export interface LibraryDbContents {
@@ -217,6 +230,9 @@ interface Baseline {
     listenProgress: PersistedLibrary['listenProgress'] | undefined;
     watchProgress: PersistedLibrary['watchProgress'] | undefined;
     fileDurations: PersistedLibrary['fileDurations'] | undefined;
+    probes: PersistedLibrary['probes'] | undefined;
+    playbackChecks: PersistedLibrary['playbackChecks'] | undefined;
+    loudness: PersistedLibrary['loudness'] | undefined;
     /** Show name → show object last written to its row. */
     showRefs: Map<string, IMediaShow>;
 }
@@ -250,6 +266,9 @@ const baselineOf = (lib: PersistedLibrary): Baseline => ({
     listenProgress: lib.listenProgress,
     watchProgress: lib.watchProgress,
     fileDurations: lib.fileDurations,
+    probes: lib.probes,
+    playbackChecks: lib.playbackChecks,
+    loudness: lib.loudness,
     showRefs: new Map(Object.entries(lib.mediaLibrary)),
 });
 
@@ -326,10 +345,13 @@ export class LibraryStore {
             listenProgress: {},
             watchProgress: {},
             fileDurations: {},
+            probes: {},
+            playbackChecks: {},
+            loudness: {},
         };
         const baseline = baselineOf(lib);
         // A missing key stays "unwritten" in the baseline so the next save recreates it.
-        baseline.movies = baseline.audiobooks = baseline.mediaOverrides = baseline.thumbnails = baseline.watched = baseline.listenProgress = baseline.watchProgress = baseline.fileDurations = baseline.personal = baseline.personalFolderPosters = undefined;
+        baseline.movies = baseline.audiobooks = baseline.mediaOverrides = baseline.thumbnails = baseline.watched = baseline.listenProgress = baseline.watchProgress = baseline.fileDurations = baseline.personal = baseline.personalFolderPosters = baseline.probes = baseline.playbackChecks = baseline.loudness = undefined;
         for (const key of KV_KEYS) {
             const row = contents.kv.find(r => r.key === key);
             if (!row) {
@@ -448,7 +470,10 @@ export class LibraryStore {
             || lib.watched !== b.watched
             || lib.listenProgress !== b.listenProgress
             || lib.watchProgress !== b.watchProgress
-            || lib.fileDurations !== b.fileDurations;
+            || lib.fileDurations !== b.fileDurations
+            || lib.probes !== b.probes
+            || lib.playbackChecks !== b.playbackChecks
+            || lib.loudness !== b.loudness;
     }
 
     /**

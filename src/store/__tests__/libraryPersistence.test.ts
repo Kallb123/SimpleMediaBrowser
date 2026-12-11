@@ -22,7 +22,7 @@ jest.mock('@/store/store', () => ({
   waitForPersistBootstrap: () => Promise.resolve(),
 }));
 
-const EMPTY = { mediaLibrary: {}, movies: [], audiobooks: [], personal: [], personalFolderPosters: {}, mediaOverrides: {}, thumbnails: {}, watched: {}, listenProgress: {}, watchProgress: {}, fileDurations: {} };
+const EMPTY = { mediaLibrary: {}, movies: [], audiobooks: [], personal: [], personalFolderPosters: {}, mediaOverrides: {}, thumbnails: {}, watched: {}, listenProgress: {}, watchProgress: {}, fileDurations: {}, probes: {}, playbackChecks: {}, loudness: {} };
 
 const LEGACY: any = {
   mediaLibrary: { Bluey: { title: 'Bluey', seasons: {} } },
@@ -49,6 +49,9 @@ const PICKED_LEGACY: any = {
   listenProgress: {},
   watchProgress: {},
   fileDurations: {},
+  probes: {},
+  playbackChecks: {},
+  loudness: {},
 };
 
 // Records the order of side effects across the fake deps.

@@ -2,6 +2,7 @@ package expo.modules.zibomediaanalysis
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -43,6 +44,7 @@ internal class MediaProbe(private val context: Context, private val cancel: Canc
       container?.let { m["container"] = it }
       if (r.durationUs != C.TIME_UNSET) m["durationSeconds"] = r.durationUs / 1_000_000.0
       m["tracks"] = tracks
+      putStat(m, uri)
       m["wallMs"] = elapsedMs(start)
       m
     } catch (e: AnalysisCancelledException) {
@@ -55,6 +57,7 @@ internal class MediaProbe(private val context: Context, private val cancel: Canc
       m["errorMessage"] = e.message
       guessContainer(uri)?.let { m["container"] = it }
       m["tracks"] = emptyList<Any>()
+      putStat(m, uri)
       m["wallMs"] = elapsedMs(start)
       m
     }
@@ -133,6 +136,48 @@ internal class MediaProbe(private val context: Context, private val cancel: Canc
       else -> "other"
     }
     return ProbeFailure(kind, error.rootMessage(), error)
+  }
+
+  private fun putStat(m: MutableMap<String, Any?>, uri: String) {
+    val stat = stat(uri)
+    stat["sizeBytes"]?.let { m["sizeBytes"] = it }
+    stat["lastModifiedMs"]?.let { m["lastModifiedMs"] = it }
+  }
+
+  /**
+   * `fileStat(uri)`: size and last-modified time, the parts of the stored fingerprint (plan §9).
+   * One provider query for a content:// URI (`OpenableColumns.SIZE`, plus the SAF document's
+   * `COLUMN_LAST_MODIFIED` when the provider has it); `java.io.File` for file://. Either value is
+   * left out when unknown. Never throws: a file that can't be queried simply has no stat.
+   */
+  fun stat(uri: String): Map<String, Any?> {
+    val m = LinkedHashMap<String, Any?>()
+    val parsed = Uri.parse(uri)
+    try {
+      when (parsed.scheme) {
+        "content" -> context.contentResolver.query(parsed, null, null, null, null)?.use { c ->
+          if (c.moveToFirst()) {
+            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) m["sizeBytes"] = c.getLong(sizeIdx).toDouble()
+            val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            if (modIdx >= 0 && !c.isNull(modIdx)) {
+              val mod = c.getLong(modIdx)
+              if (mod > 0) m["lastModifiedMs"] = mod.toDouble()
+            }
+          }
+        }
+        "file", null -> {
+          val f = java.io.File(parsed.path ?: uri)
+          if (f.exists()) {
+            m["sizeBytes"] = f.length().toDouble()
+            if (f.lastModified() > 0) m["lastModifiedMs"] = f.lastModified().toDouble()
+          }
+        }
+      }
+    } catch (e: Exception) {
+      logW("stat failed for a file", e)
+    }
+    return m
   }
 
   /** Extension-based container guess for when no track carries `containerMimeType`. */

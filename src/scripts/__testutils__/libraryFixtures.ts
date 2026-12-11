@@ -28,6 +28,22 @@ export const makeLibrary = (): PersistedLibrary => ({
   listenProgress: { book: { partPath: 'book/1.mp3', position: 12.5, duration: 600, updatedAt: 1700000000000 } },
   fileDurations: { 'm/a.mkv': 5400 },
   watchProgress: { 'm/a.mkv': { position: 300, duration: 5400, updatedAt: 1700000000000 } },
+  probes: {
+    'm/a.mkv': {
+      fingerprint: '1048576:1700000000000',
+      probedAt: 1700000000000,
+      container: 'video/x-matroska',
+      durationSeconds: 5400,
+      tracks: [
+        { index: 0, kind: 'video', kindIndex: 0, mimeType: 'video/avc', isDefault: true, isForced: false, width: 1920, height: 1080 },
+        { index: 1, kind: 'audio', kindIndex: 0, mimeType: 'audio/ac3', isDefault: true, isForced: false, channels: 6, language: 'en' },
+      ],
+    },
+  },
+  playbackChecks: { 'm/a.mkv': { deviceProfile: 'abc123', checkedAt: 1700000000000, support: { 0: 'handled', 1: 'unsupported-subtype' } } },
+  loudness: {
+    'movie:m/a.mkv': { lufs: -23.4, peakDbfs: -1.2, spreadLu: 1.1, mode: 'sampled', track: 0, fingerprint: '1048576:1700000000000', measuredAt: 1700000000000 },
+  },
 });
 
 /** Minimal stand-in for a Redux store holding a PersistedLibrary. */
