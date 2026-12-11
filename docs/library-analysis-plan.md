@@ -373,8 +373,10 @@ Same surface whichever meter wins the bake-off.
 of the track, so 3 minutes of audio regardless of length. BS.1770 gating is per-block,
 so sampled blocks estimate the gated mean without bias.
 
-**Full:** only when `spreadLu > 4 LU` (too dynamic to trust a sample), the item is
-shorter than `N × W`, or the user asks. Every item gets its exact gain, so there is no
+**Full:** only when the item is shorter than `N × W` (then it costs no more than a sample) or
+the user asks for one item. M0 dropped the automatic full pass for `spreadLu > 4 LU`: the
+full-mode stages were too slow to finish on the Fire HD. A high spread is shown on the item
+instead. Every item gets its exact gain, so there is no
 "near the boundary" case to escalate for.
 
 Measured track: the one the player will pick. That is the remembered `videoAudioLanguage`
@@ -646,7 +648,10 @@ mixed seasons.
 
 `playbackGain.ts` (+ tests), `AudiobookPlayer.play()` and `videoplayer.tsx` set
 `volume`, `gainDbOverride` + slider, normalisation settings (§7.2) and summary line,
-gain logged per item.
+gain logged per item. A **volume override in the player** (asked for after the M0 Fire HD
+listening test): a control on the video and audiobook player that sets `volume` back to 1.0
+for what is playing now, for a noisy room or a car, without turning normalisation off. It
+lasts for that playback only and does not touch `gainDbOverride`.
 
 **Exit:** a loud and a quiet film back to back need no volume change; same for two
 audiobooks; the level holds through an interruption.

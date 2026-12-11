@@ -137,7 +137,7 @@ Fill in one column per device. Numbers come from the lab's summary panel or the 
 
 | | Device 1 | Device 2 |
 |---|---|---|
-| Model / Android (SDK) | Amazon Fire HD (run 2026-12-09; model and SDK not in the CSV) | |
+| Model / Android (SDK) | Amazon Fire HD (runs 2026-12-09 and 2026-12-11, app 2.7.0; model and SDK not in the CSV) | |
 | ABIs / 64-bit process | | |
 | HDR types | | |
 | Audio outputs (encodings) | | |
@@ -148,11 +148,11 @@ Fill in one column per device. Numbers come from the lab's summary panel or the 
 | | Device 1 | Device 2 |
 |---|---|---|
 | Files where the prediction disagrees with the manual observation | 1 of 5 checked. An H.264 MKV with AC-3 + MP2 audio (a DVB recording) plays with sound, but was predicted silent (no audio track supported) and, from the first build's decode test, without picture (fixed since, see below). Agreed: two AC-3 MKVs silent; an HEVC Main 10 MP4 and an AV1 MKV won't play in-app (the AV1 one was first marked "played fine" by mistake) | |
-| `expo-video` `isSupported` mismatches (player cross-check) | 0. One playback failure: the HEVC Main 10 MP4 (`exceeds-capabilities`): `OMX.MTK.VIDEO.DECODER.HEVC` failed, matching the prediction | |
+| `expo-video` `isSupported` mismatches (player cross-check) | 0 in both runs. One playback failure: the HEVC Main 10 MP4 (`exceeds-capabilities`): `OMX.MTK.VIDEO.DECODER.HEVC` failed, matching the prediction | |
 | `live` vs `fromFacts` mismatches (stored facts missing a field) | | |
-| Silent-video files caught by `no-audio-decoder` / the 2 s decode test | 16 of 55 (10 DTS, 6 AC-3): no decoder at all (`createDecoderByType` fails). They play in an external player | |
+| Silent-video files caught by `no-audio-decoder` / the 2 s decode test | 16 of 55 (10 DTS, 6 AC-3), same in run 2: no decoder at all (`createDecoderByType` fails). They play in an external player | |
 | Probe time per file, median / p90 — internal | | |
-| — MicroSD | 1.0 s / 4.3 s, max 5.7 s (the slow ones are the large 1080p MP4s) | |
+| — MicroSD | Run 1: 1.0 s / 4.3 s, max 5.7 s. Run 2: 1.0 s / 4.2 s, max 6.8 s (the slow ones are the large 1080p MP4s) | |
 | — network share | | |
 
 ### 4.3 Q2 — Measurement bake-off
@@ -160,9 +160,9 @@ Fill in one column per device. Numbers come from the lab's summary panel or the 
 | | Device 1 | Device 2 |
 |---|---|---|
 | B sampled: realtime factor min / median | 4.7 / 7.8 (stereo 5.5 / 11.1, 5.1 4.7 / 5.6); 9–39 s per film, 15 min for the 39 films | |
-| B full: realtime factor min / median | | |
+| B full: realtime factor min / median | Not run: too slow to finish on the device (see below) | |
 | C sampled: realtime factor min / median | 2.9 / 8.1 (on the 39 files B measured: 2.9 / 10.9). Slower than B on the large 5.1 MP4s | |
-| C full: realtime factor min / median | | |
+| C full: realtime factor min / median | Not run, as B full | |
 | B decode failures (files) | 16 (every AC-3 / DTS file: no platform decoder) | |
 | C decode failures (files) | 0 | |
 | B full vs desktop: max \|Δ\| LU (target ±0.3) | | |
@@ -192,6 +192,26 @@ Device 1 notes:
   plays with sound. Its two tracks are AC-3 (default) and MP2; AC-3 has no decoder on this device,
   so the player is most likely using the MP2 track. To do: re-run it with the new
   `track_support` CSV column to see the verdict per track, and fix the check in M1.
+- **Run 2 (2026-12-11, app 2.7.0, the decode-test fixes from #284):**
+  - The DVB-recording MKV (AC-3 + MP2) now passes the video decode test (4.0× realtime), so the
+    seek fix worked. The new `track_support` column explains the wrong audio verdict: Media3 rates
+    the MP2 track `exceeds-capabilities`, not `unsupported-subtype`, and the check counts that as
+    unplayable. ExoPlayer's default track selector still plays an audio track that exceeds
+    capabilities when nothing better is there, so in M1 an `exceeds-capabilities` **audio** track
+    must count as playable (likely to work), not as `no-audio-decoder`.
+  - The 10-bit HEVC MP4 still fails the video decode test, now with `CodecException -61` from the
+    MTK decoder rather than the `ImageReader` format error. The player fails the same way
+    (`OMX.MTK.VIDEO.DECODER.HEVC` failed), so this is now a real failure that the test and the
+    player agree on. For video, `exceeds-capabilities` stays unplayable.
+  - The AV1 MKV is `exceeds-capabilities` for video and predicted `no-video-decoder; may-stutter`,
+    yet its decode test passes at 0.2× realtime (a software decoder). That is far too slow to
+    play, which matches the in-app failure.
+  - B and C sampled again agree to within 0.10 LU (39 files). Both ran slower than in run 1
+    (B 2.8 / 6.0, C 1.7 / 3.5), with B's meter time up about 5× (median 9.9 s per file), which
+    fits **Measure true peak** being on for this run. B sampled took 23 min for 39 films, C
+    sampled 82 min for 55.
+  - The full-mode stages were too slow to finish on the Fire HD, so measurement stays sampled
+    (plan §6.3).
 - Library loudness (C sampled, 55 films): −38.8 to −14.9 LUFS, median −23.6, P10 −31.4. At the
   −26 floor, 14 films are quieter than the target, by up to 12.8 LU (a 1950s film at −38.8,
   which both meters agree on).
@@ -203,8 +223,19 @@ Device 1 notes:
 | `expo-video` volume survives duck / call / lock screen | | |
 | `expo-audio` volume survives duck / call / lock screen | | |
 | HDMI passthrough: does `volume` change the receiver level on AC-3? | | |
-| −26 LUFS video floor loud enough at full volume (phone speaker) | | |
+| −26 LUFS video floor loud enough at full volume (phone speaker) | Yes (Fire HD speaker, see below) | |
 | −20 LUFS audiobook floor loud enough | | |
+
+Device 1 listening notes (run 2). In this library `auto` resolves to the −26 floor, because P10
+(−31.4) is below it.
+
+- A 5.1 film at −22.2 LUFS: loud at 1.0, still decent at `auto`.
+- A 1950s film at −38.8 LUFS: plays at 1.0 under `auto` (it is below target), and that was a
+  sensible volume.
+- A 5.1 film at −19.2 LUFS: `auto` set 0.455, which sounded sensible; 1.0 was noticeably louder.
+- Unclear whether `auto` is loud enough in a noisy place (car, plane), though headphones are
+  likely there. Asked for: a control in the player to step past the normalised level for the
+  current film (plan M7).
 
 ### 4.5 Decision
 
@@ -212,10 +243,17 @@ Rule from plan §4.3: keep **B** unless `MediaCodec` audio decode is under ~8× 
 weakest device **and** FFmpeg is clearly faster, or the project decides to normalise external
 playback. The compatibility check stays on `MediaCodec` either way.
 
-- **Meter chosen:** _B / C_ — because …
-- **Verdicts match the player on the test set:** _yes / no_ — mismatches and what M1 changes for them …
-- **Floors:** keep −26 / −20, or …
-- **Passthrough:** …
+Provisional, from the Fire HD alone (device 2 not run yet):
+
+- **Meter chosen:** B. B sampled is under 8× realtime on the Fire HD (median 7.8, then 6.0 with
+  true peak), but C is not faster (median 8.1, then 3.5), so the rule keeps B. C's only gain is
+  the 16 AC-3/DTS files, which play silent in-app and so can't be adjusted anyway. Sampled only:
+  full mode is too slow on this device.
+- **Verdicts match the player on the test set:** yes, except one: an audio track Media3 rates
+  `exceeds-capabilities` (MP2) plays. M1 counts such audio tracks as playable.
+- **Floors:** keep −26 for video (loud enough on the Fire HD speaker). −20 for audiobooks not
+  tested yet. Add a per-playback volume override in the player (M7) for noisy places.
+- **Passthrough:** not tested (no HDMI on the Fire HD).
 
 Write the outcome into plan §4.3 and close open questions 2, 3, 5 and 7 (plan §14) where the
 results answer them.
