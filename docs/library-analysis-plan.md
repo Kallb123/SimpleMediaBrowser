@@ -644,6 +644,28 @@ background without stalling the UI. The setup sheet shows an estimate before **S
 progress UI shows time remaining, and the screen does not lock during "Analyse library
 now". Jest covers the estimate arithmetic (pure TS).
 
+*Status (2026-12-11):* built; the exit check needs the Fire HD. Differences from §3.4–§3.5:
+
+- **No persisted queue.** Every run re-plans from what is stored (`planAnalysisWork`): a file
+  without a probe needs probing, one without a verdict from this device needs a check, a video (or
+  the first part of an audiobook) without a decode test needs one. A stopped run just continues
+  next time. Order is §3.3: in progress, then recently opened, then recently added.
+- **Progress is not a `ScanProgress` phase.** It lives in `scanReducer.analysisProgress`, because an
+  `'analysing'` phase would mark the library as busy and block rescans for something that runs
+  in the background. It shows on the Library analysis settings page (stage, done/total, time left,
+  **Stop**); a banner on the library screens can follow with M4.
+- **Pauses:** a scan pauses it (it restarts 3 s after the scan ends), and so does the in-app video
+  player on every device, not only low-end ones, since a decode test competes for the same
+  hardware decoder. A background run decode-tests at most 25 files; "Analyse library now" has no
+  budget and keeps the screen on while the settings page is open.
+- **Estimate:** probe 1 s, check 50 ms and decode test 4 s per file until this device has measured
+  its own (cumulative average, then a moving average over 50). Loudness stages, and scaling by
+  duration, join in M5.
+- **Changed files** are not yet caught by fingerprint: a stored probe is trusted until the file
+  leaves the library. M5 adds a `fileStat` check before measuring, where a stale probe matters
+  more. A probe that could not open the file (`unreadable`) is retried every run.
+- The **Normalise audio levels** switch is shown but disabled until M5.
+
 ### M4 — Compatibility issues and UI *(the issue 270 deliverable)*
 
 - `src/scripts/playbackIssues.ts` (pure): facts + verdicts + settings → ranked issues.

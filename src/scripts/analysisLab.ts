@@ -10,13 +10,13 @@ import type {
     CheckSupportResult,
     DecodeTestResult,
     DeviceProfile,
-    FormatSupport,
     LoudnessResult,
     LoudnessWindow,
     ProbeResult,
     ProbeTrack,
     TrackSupport,
 } from '@modules/zibo-media-analysis';
+import { isTrackPlayable, selectedTrack } from '@/scripts/libraryAnalysis';
 
 // ─── Sampling windows (plan §6.3) ────────────────────────────────────────────
 
@@ -68,45 +68,9 @@ export function defaultVideoTrack(probe: ProbeResult | undefined | null): number
     return defaultOfKind(probe, 'video');
 }
 
-// ─── Playability (M1) ────────────────────────────────────────────────────────
-
-/**
- * Whether the in-app player will play a track Media3 rated `support`. 'handled' always plays.
- * ExoPlayer's track selector also plays an 'exceeds-capabilities' track when nothing better is
- * there, and on the M0 Fire HD runs that worked for audio (an MP2 track in a DVB recording) but
- * not for video (a 10-bit HEVC track failed in the decoder, an AV1 track decoded at 0.2× realtime).
- * So it counts as playable for audio only. Everything else ('unsupported-*') never plays.
- */
-export function isTrackPlayable(kind: ProbeTrack['kind'], support: FormatSupport): boolean {
-    if (support === 'handled') return true;
-    return kind === 'audio' && support === 'exceeds-capabilities';
-}
-
-/**
- * `kindIndex` of the track of `kind` the player will try: a 'handled' track before an
- * 'exceeds-capabilities' one (ExoPlayer ranks "within renderer capabilities" first), then the
- * file's default, then file order. Tracks with no verdict count as 'handled'. Undefined when the
- * file has no such track or none the player would try. Language preferences are not modelled.
- */
-export function selectedTrack(
-    probe: ProbeResult | undefined | null,
-    verdicts: readonly TrackSupport[] | undefined | null,
-    kind: 'audio' | 'video',
-): number | undefined {
-    const byIndex = new Map<number, TrackSupport>();
-    for (const v of verdicts ?? []) byIndex.set(v.index, v);
-    const rank = (t: ProbeTrack): number => {
-        const support = byIndex.get(t.index)?.support ?? 'handled';
-        return support === 'handled' ? 2 : support === 'exceeds-capabilities' ? 1 : 0;
-    };
-    let best: ProbeTrack | undefined;
-    for (const t of tracksOf(probe, kind)) {
-        const r = rank(t);
-        if (r === 0) continue;
-        if (!best || r > rank(best) || (r === rank(best) && t.isDefault && !best.isDefault)) best = t;
-    }
-    return best?.kindIndex;
-}
+// Playability and track selection live in libraryAnalysis.ts (M3) so the analysis service shares
+// them; re-exported here for the lab and its tests.
+export { isTrackPlayable, selectedTrack };
 
 /** Media3 turns text subtitle formats into 'application/x-media3-cues' and keeps the original MIME in `codecs`. */
 export function subtitleFormat(track: ProbeTrack): string {

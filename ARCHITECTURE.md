@@ -309,7 +309,9 @@ Redux Toolkit with three slices, combined in `store/store.ts`:
   applies several library actions as one dispatch (one subscriber
   notification) — used by `MetadataService` to batch enrichment updates.
 - **`scanReducer`** (`store/scanReducer.ts`) — transient scan state only:
-  `isScanning` and `scanProgress` (`ScanProgress`: phase + counters). It is kept
+  `isScanning`, `scanProgress` (`ScanProgress`: phase + counters) and `analysisProgress`
+  (the library analysis service's stage, done/total and time left; separate from
+  `scanProgress` so a background analysis never marks the library as busy). It is kept
   out of `libraryReducer` on purpose: progress ticks several times a second, and
   in the library slice each one would change `libraryReducer`'s identity (what
   library autosave and the browse screens key off). It is not in the redux-persist
@@ -575,6 +577,15 @@ Defined across `store/libraryReducer.ts`, `store/settingsReducer.ts`, and
   `probes` and `loudness` ("Library analysis" switch), never `playbackChecks`. Subtitle files
   next to a video are a scan fact, stored on the scanned object as `sidecarSubtitles`
   (`sidecarSubtitleNames` in `libraryUtils.ts`).
+
+  `scripts/LibraryAnalysisService.ts` fills them in the background (plan §3.4, M3): probe → check
+  → decode test, one file at a time, re-planned from the stored data on every run
+  (`planAnalysisWork`), so there is no queue to persist. `wireServices` starts it 30 s after
+  launch and pauses it for scans (restarting it 3 s after one ends); the video player pauses it
+  while open. It runs only while a part is on in `settingsReducer.libraryAnalysis`
+  (`{ compatibility, normalisation }`); per-stage timings per device (`libraryAnalysisTimings`)
+  feed the estimate. Settings → Library analysis (`components/LibraryAnalysisSection.tsx`) holds
+  the switches, setup sheet, progress and "Analyse library now" (screen kept on).
 
 Provider/data-source resolution follows a strict override chain, applied
 consistently in `MetadataService` and the UI: **per-item override →

@@ -8,7 +8,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { router, useFocusEffect } from 'expo-router';
 import { useNavigation } from '@react-navigation/native';
 import { useDispatch, useSelector } from 'react-redux';
-import { dataSources, IMediaSource, selectDataSource, selectMediaSources, selectMediaStructure, selectPassword, selectViewOrientation, selectViewScale, setDataSource, setMediaStructure, setPassword, setViewOrientation, setViewScale, viewOrientations, viewTypes, removeMediaSource, updateMediaSourceMetadata, selectTmdbApiKey, setTmdbApiKey, selectTvdbApiKey, setTvdbApiKey, selectTvdbPin, setTvdbPin, defaultPages, selectDefaultPage, setDefaultPage, selectEnablePosterFetching, setEnablePosterFetching, selectEnableThumbnailGeneration, setEnableThumbnailGeneration, selectRescanOnStartup, setRescanOnStartup, selectFetchEpisodeNames, setFetchEpisodeNames, selectFetchEpisodeThumbnails, setFetchEpisodeThumbnails, appColorSchemes, selectAppColorScheme, setAppColorScheme, videoPlayers, selectVideoPlayer, setVideoPlayer, audiobookPlayers, selectAudiobookPlayer, setAudiobookPlayer, keyboardHandlingModes, selectKeyboardHandling, setKeyboardHandling, selectAudiobookRewindSeconds, setAudiobookRewindSeconds, sortOrders, selectSortOrder, setSortOrder, contentTypes, selectBedtimeEnabled, setBedtimeEnabled, selectBedtimeSlots, setBedtimeSlots, type BedtimeSlot, selectBedtimeAllowedTypes, setBedtimeAllowedTypes, videoAutoPlayNextModes, selectVideoShowProgressBar, setVideoShowProgressBar, selectVideoTrackPickerEnabled, setVideoTrackPickerEnabled, selectVideoSpeedControlEnabled, setVideoSpeedControlEnabled, selectVideoExternalAppButtonEnabled, setVideoExternalAppButtonEnabled, selectVideoAutoPlayNext, setVideoAutoPlayNext, selectShowSidebarSort, setShowSidebarSort, personalLayouts, selectPersonalLayout, setPersonalLayout } from '@/store/settingsReducer';
+import { dataSources, IMediaSource, selectDataSource, selectMediaSources, selectMediaStructure, selectPassword, selectViewOrientation, selectViewScale, setDataSource, setMediaStructure, setPassword, setViewOrientation, setViewScale, viewOrientations, viewTypes, removeMediaSource, updateMediaSourceMetadata, selectTmdbApiKey, setTmdbApiKey, selectTvdbApiKey, setTvdbApiKey, selectTvdbPin, setTvdbPin, defaultPages, selectDefaultPage, setDefaultPage, selectEnablePosterFetching, setEnablePosterFetching, selectEnableThumbnailGeneration, setEnableThumbnailGeneration, selectRescanOnStartup, setRescanOnStartup, selectFetchEpisodeNames, setFetchEpisodeNames, selectFetchEpisodeThumbnails, setFetchEpisodeThumbnails, appColorSchemes, selectAppColorScheme, setAppColorScheme, videoPlayers, selectVideoPlayer, setVideoPlayer, audiobookPlayers, selectAudiobookPlayer, setAudiobookPlayer, keyboardHandlingModes, selectKeyboardHandling, setKeyboardHandling, selectAudiobookRewindSeconds, setAudiobookRewindSeconds, sortOrders, selectSortOrder, setSortOrder, contentTypes, selectBedtimeEnabled, setBedtimeEnabled, selectBedtimeSlots, setBedtimeSlots, type BedtimeSlot, selectBedtimeAllowedTypes, setBedtimeAllowedTypes, videoAutoPlayNextModes, selectVideoShowProgressBar, setVideoShowProgressBar, selectVideoTrackPickerEnabled, setVideoTrackPickerEnabled, selectVideoSpeedControlEnabled, setVideoSpeedControlEnabled, selectVideoExternalAppButtonEnabled, setVideoExternalAppButtonEnabled, selectVideoAutoPlayNext, setVideoAutoPlayNext, selectShowSidebarSort, setShowSidebarSort, personalLayouts, selectPersonalLayout, setPersonalLayout, selectLibraryAnalysis } from '@/store/settingsReducer';
 import { clearLibraryAndMovies, clearPosterOverrides, clearTvdbPosterOverrides, clearThumbnails, clearAllOverrides } from '@/store/libraryReducer';
 import Slider from '@react-native-community/slider';
 import { useColorScheme } from '@/hooks/useColorScheme';
@@ -17,6 +17,9 @@ import { Colors } from '@/constants/Colors';
 import { sortOrderOptions } from '@/constants/sortOrderOptions';
 import { AddMediaSource } from '@/components/ui/AddMediaSource';
 import { Dropdown } from '@/components/Dropdown';
+import { ActionRow, GroupHeading, SettingRow, SwitchRow } from '@/components/SettingsRows';
+import { LibraryAnalysisSection, libraryAnalysisSummary } from '@/components/LibraryAnalysisSection';
+import { selectAnalysisProgress } from '@/store/scanReducer';
 import { KeyboardAwareForm } from '@/components/KeyboardAwareForm';
 import { useKeyboardAwareScroll } from '@/hooks/useKeyboardAwareScroll';
 import { logger } from '@/scripts/Logger';
@@ -39,7 +42,7 @@ const LIST_PANE_WIDTH = 320;
 
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
 
-type SectionId = 'library' | 'metadata' | 'appearance' | 'browsing' | 'video' | 'audiobook' | 'parental' | 'backup' | 'troubleshooting';
+type SectionId = 'library' | 'metadata' | 'appearance' | 'browsing' | 'video' | 'audiobook' | 'analysis' | 'parental' | 'backup' | 'troubleshooting';
 
 const sections: { id: SectionId; title: string; icon: IoniconName }[] = [
   {id: 'library', title: 'Media folders', icon: 'folder-open-outline'},
@@ -48,6 +51,7 @@ const sections: { id: SectionId; title: string; icon: IoniconName }[] = [
   {id: 'browsing', title: 'Browsing', icon: 'albums-outline'},
   {id: 'video', title: 'Video player', icon: 'film-outline'},
   {id: 'audiobook', title: 'Audiobook player', icon: 'headset-outline'},
+  {id: 'analysis', title: 'Library analysis', icon: 'pulse-outline'},
   {id: 'parental', title: 'Parental controls', icon: 'lock-closed-outline'},
   {id: 'backup', title: 'Backup & restore', icon: 'swap-vertical-outline'},
   {id: 'troubleshooting', title: 'Troubleshooting', icon: 'construct-outline'},
@@ -198,66 +202,6 @@ class SettingsErrorBoundary extends React.Component<{ children: React.ReactNode 
   }
 }
 
-/** One preference: a label (with an optional explanation under it) and its control on the right. */
-function SettingRow({ label, description, disabled, children }: {
-  label: string;
-  description?: string;
-  disabled?: boolean;
-  children?: React.ReactNode;
-}) {
-  return (
-    <View style={styles.settingRow}>
-      <View style={[styles.settingText, disabled && styles.disabled]}>
-        <ThemedText style={styles.settingLabel}>{label}</ThemedText>
-        {description ? <ThemedText style={styles.settingDescription}>{description}</ThemedText> : null}
-      </View>
-      {children}
-    </View>
-  );
-}
-
-function SwitchRow({ label, description, value, onValueChange, disabled }: {
-  label: string;
-  description?: string;
-  value: boolean;
-  onValueChange: (value: boolean) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <SettingRow label={label} description={description} disabled={disabled}>
-      <Switch value={value} onValueChange={onValueChange} disabled={disabled} />
-    </SettingRow>
-  );
-}
-
-/** A small heading that splits a page into groups (like an Android preference category). */
-function GroupHeading({ children }: { children: string }) {
-  const tint = useTheme().textSecondary;
-  return <ThemedText style={[styles.groupHeading, { color: tint }]} accessibilityRole="header">{children}</ThemedText>;
-}
-
-/** A tappable row for a one-off action (export, clear a cache...). */
-function ActionRow({ title, description, onPress, destructive, disabled }: {
-  title: string;
-  description: string;
-  onPress: () => void;
-  destructive?: boolean;
-  disabled?: boolean;
-}) {
-  return (
-    <TouchableOpacity
-      style={[styles.actionRow, disabled && styles.disabled]}
-      onPress={onPress}
-      disabled={disabled}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: !!disabled }}
-    >
-      <ThemedText style={[styles.actionTitle, destructive && styles.destructiveText]}>{title}</ThemedText>
-      <ThemedText style={styles.settingDescription}>{description}</ThemedText>
-    </TouchableOpacity>
-  );
-}
-
 export default function SettingsPrompt() {
   const colorScheme = useColorScheme() === 'dark' ? 'dark' : 'light';
   const theme = Colors[colorScheme];
@@ -322,6 +266,8 @@ export default function SettingsPrompt() {
   const [exportIncludeWatched, setExportIncludeWatched] = useState(true);
   const [exportIncludeMatches, setExportIncludeMatches] = useState(true);
   const [exportIncludeAnalysis, setExportIncludeAnalysis] = useState(true);
+  const libraryAnalysis = useSelector(selectLibraryAnalysis);
+  const analysisProgress = useSelector(selectAnalysisProgress);
 
   const dispatch = useDispatch();
   const settingsPassword = useSelector(selectPassword);
@@ -945,6 +891,8 @@ export default function SettingsPrompt() {
       case 'audiobook':
         if (audiobookPlayer === 'external') return 'External app';
         return `In-app player${audiobookRewindSeconds > 0 ? ` · rewinds ${audiobookRewindSeconds} s on resume` : ''}`;
+      case 'analysis':
+        return libraryAnalysisSummary(libraryAnalysis, analysisProgress.running);
       case 'parental':
         return `${password ? 'Password set' : 'No password'} · ${bedtimeEnabled ? bedtimeSummary : 'bedtime off'}`;
       case 'backup':
@@ -1376,6 +1324,9 @@ export default function SettingsPrompt() {
             </ThemedText>
           </>
         );
+
+      case 'analysis':
+        return <LibraryAnalysisSection />;
 
       case 'backup':
         return (

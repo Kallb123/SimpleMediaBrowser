@@ -1,6 +1,8 @@
 import { createSelector, createSlice, PayloadAction } from '@reduxjs/toolkit'
 import { ALL_BEDTIME_DAYS, DEFAULT_BEDTIME_SLOT } from '@/utils/bedtime'
 import type { RootState } from './store'
+import { recordStageTimings } from '@/scripts/libraryAnalysis'
+import type { AnalysisStage, AnalysisTimings } from '@/scripts/libraryAnalysis'
 
 /** A bedtime window that repeats on the given weekdays (0 = Sunday … 6 = Saturday, JS getDay order). */
 export interface BedtimeSlot {
@@ -100,6 +102,18 @@ interface SettingsState {
   /** Show a sort-order dropdown in the drawer (sidebar) for quick switching. */
   showSidebarSort: boolean
   personalLayout: personalLayouts
+  /**
+   * Library analysis parts (docs/library-analysis-plan.md §3.5). Analysis runs while at least one
+   * is on; there is no master switch. Normalisation is stored but has no measuring stage until M5.
+   */
+  libraryAnalysis: LibraryAnalysisSettings
+  /** This device's measured cost per analysis stage, for the time estimate (§3.4). Null until something ran. */
+  libraryAnalysisTimings: AnalysisTimings | null
+}
+
+export interface LibraryAnalysisSettings {
+  compatibility: boolean
+  normalisation: boolean
 }
 
 // Define the initial state using that type
@@ -139,6 +153,8 @@ const initialState: SettingsState = {
   videoAutoPlayNext: 'prompt',
   showSidebarSort: false,
   personalLayout: 'folders',
+  libraryAnalysis: { compatibility: false, normalisation: false },
+  libraryAnalysisTimings: null,
 }
 
 // Stable fallback for persisted state that predates bedtime mode, so selectors don't
@@ -270,10 +286,19 @@ export const settingsSlice = createSlice({
     setPersonalLayout: (state, action: PayloadAction<personalLayouts>) => {
       state.personalLayout = action.payload;
     },
+    /** Turns library analysis parts on or off; fields left out keep their value. */
+    setLibraryAnalysis: (state, action: PayloadAction<Partial<LibraryAnalysisSettings>>) => {
+      const current = state.libraryAnalysis ?? DEFAULT_LIBRARY_ANALYSIS;
+      state.libraryAnalysis = { ...current, ...action.payload };
+    },
+    /** Folds measured per-item stage times (wall ms) into this device's averages. */
+    recordLibraryAnalysisTimings: (state, action: PayloadAction<{ deviceProfile: string; samples: { stage: AnalysisStage; ms: number }[] }>) => {
+      state.libraryAnalysisTimings = recordStageTimings(state.libraryAnalysisTimings, action.payload.deviceProfile, action.payload.samples);
+    },
   },
 })
 
-export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoExternalAppButtonEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout } = settingsSlice.actions;
+export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoExternalAppButtonEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout, setLibraryAnalysis, recordLibraryAnalysisTimings } = settingsSlice.actions;
 
 // Other code such as selectors can use the imported `RootState` type
 export const selectMediaSources = (state: RootState) => state.settingsReducer.mediaSources ?? [];
@@ -338,3 +363,13 @@ export const selectBedtimeAllowedTypes = (state: RootState) =>
   state.settingsReducer.bedtimeAllowedTypes ?? DEFAULT_BEDTIME_ALLOWED_TYPES;
 
 export default settingsSlice.reducer
+const DEFAULT_LIBRARY_ANALYSIS: LibraryAnalysisSettings = Object.freeze({ compatibility: false, normalisation: false });
+/** The library analysis parts (both off when the persisted state predates them). */
+export const selectLibraryAnalysis = (state: RootState): LibraryAnalysisSettings =>
+  state.settingsReducer.libraryAnalysis ?? DEFAULT_LIBRARY_ANALYSIS;
+/** True while at least one library analysis part is on. */
+export const selectLibraryAnalysisEnabled = (state: RootState): boolean => {
+  const parts = selectLibraryAnalysis(state);
+  return parts.compatibility || parts.normalisation;
+};
+export const selectLibraryAnalysisTimings = (state: RootState): AnalysisTimings | null => state.settingsReducer.libraryAnalysisTimings ?? null;
