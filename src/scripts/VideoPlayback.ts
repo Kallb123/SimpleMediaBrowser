@@ -156,7 +156,7 @@ const primaryLanguage = (language: string) => language.toLowerCase().split(/[-_]
  * translated between 2- and 3-letter forms; the remembered code comes from a track's own
  * `language`, so the same file family reports it the same way. Null when nothing matches.
  */
-export function preferredTrack<T extends Pick<LanguageTrack, 'language'>>(tracks: readonly T[], language: string): T | null {
+export function preferredTrack<T extends { language?: string | null }>(tracks: readonly T[], language: string): T | null {
     const wanted = language.trim().toLowerCase();
     if (!wanted) return null;
     return tracks.find((t) => t.language?.toLowerCase() === wanted)

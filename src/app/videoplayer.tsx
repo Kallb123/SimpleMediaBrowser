@@ -33,6 +33,8 @@ import { UpNextCard } from '@/components/UpNextCard';
 import { VideoControls } from '@/components/VideoControls';
 import { VideoTrackPicker } from '@/components/VideoTrackPicker';
 import { LibraryAnalysisService } from '@/scripts/LibraryAnalysisService';
+import { issuesForFiles, selectIssuesEnabled } from '@/store/playbackIssueSelectors';
+import { knownErrorPrompt, knownPlaybackError } from '@/scripts/playbackIssues';
 
 const TAG = 'VideoPlayerScreen';
 
@@ -52,7 +54,13 @@ const LOAD_TIMEOUT_MS = 30_000;
  * error status; the others are failures it never reports: a video track the device cannot decode
  * (the sound plays over a black screen) and a load that never finishes.
  */
-type Problem = { kind: 'error' } | { kind: 'unsupported'; mimeType: string } | { kind: 'slow' } | { kind: 'manual' };
+type Problem =
+  | { kind: 'error' }
+  | { kind: 'unsupported'; mimeType: string }
+  | { kind: 'slow' }
+  | { kind: 'manual' }
+  /** Library analysis already knows this file won't play here (plan §5.3): shown before loading anything. */
+  | { kind: 'known'; heading: string; message: string; detail?: string };
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
 
@@ -91,6 +99,14 @@ const describeProblem = (problem: Problem): ProblemDescription => {
         heading: 'This video is taking a while',
         message: "It's still loading. You can keep waiting or try another video app.",
         dismiss: { label: 'Keep waiting', icon: 'time-outline' },
+      };
+    case 'known':
+      return {
+        icon: 'sad-outline',
+        heading: problem.heading,
+        message: problem.message,
+        detail: problem.detail,
+        dismiss: { label: 'Try anyway', icon: 'play' },
       };
     case 'manual':
       return {
@@ -240,7 +256,20 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
       next: autoPlayNext === 'off' ? null : nextEpisode(state.libraryReducer, parsedPath),
     };
   });
-  const [problem, setProblem] = useState<Problem | null>(null);
+  // A known error from library analysis skips the load (and its timeout) and offers another app at
+  // once; "Try anyway" loads it after all. Read once, like the settings.
+  const [knownProblem] = useState((): Problem | null => {
+    const state = store.getState();
+    if (!selectIssuesEnabled(state)) return null;
+    const code = knownPlaybackError(issuesForFiles(state, [parsedPath]));
+    if (!code) return null;
+    logger.log(TAG, `Library analysis found "${code}" for ${parsedPath}; not loading it`);
+    const lib = state.libraryReducer;
+    return { kind: 'known', ...knownErrorPrompt(code, lib.probes[parsedPath], lib.playbackChecks[parsedPath]) };
+  });
+  const [tryAnyway, setTryAnyway] = useState(false);
+  const skipLoad = knownProblem !== null && !tryAnyway;
+  const [problem, setProblem] = useState<Problem | null>(knownProblem);
   // Set while the unsupported-picture or manual "open in another app" prompt is up, so a late `readyToPlay` does not start the sound.
   const holdPlayback = useRef(false);
   // Whether the "Keep watching" button of the manual prompt should start playback again.
@@ -253,7 +282,7 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
   const { restrictedSections } = useBedtime();
   const next = settings.next && !restrictedSections.has(settings.next.isPersonal ? 'personal' : 'tv') ? settings.next : null;
 
-  const player = useVideoPlayer(path, (p) => {
+  const player = useVideoPlayer(skipLoad ? null : path, (p) => {
     // One tick a second is plenty for the progress tracker.
     p.timeUpdateEventInterval = 1;
     p.keepScreenOnWhilePlaying = true;
@@ -292,6 +321,7 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
   // (those follow every rebuffer), which must not pull the position back. The same effect watches
   // for the failures that come without an `error` status. An `error` always wins over the others.
   useEffect(() => {
+    if (skipLoad) return;
     let started = false;
     let tracksChecked = false;
     // Not ready in time (slow or unreachable storage, a container the extractor chokes on).
@@ -345,7 +375,7 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
       statusSubscription.remove();
       loadSubscription.remove();
     };
-  }, [player, path, parsedPath, title, startAt, settings.playbackRate]);
+  }, [player, path, parsedPath, title, startAt, settings.playbackRate, skipLoad]);
 
   const openExternally = () => {
     logger.log(
@@ -371,7 +401,10 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
   };
 
   const dismissProblem = () => {
-    if (problem?.kind === 'unsupported') {
+    if (problem?.kind === 'known') {
+      logger.log(TAG, `User chose to try ${path} anyway`);
+      setTryAnyway(true);
+    } else if (problem?.kind === 'unsupported') {
       holdPlayback.current = false;
       player.play();
     } else if (problem?.kind === 'manual') {

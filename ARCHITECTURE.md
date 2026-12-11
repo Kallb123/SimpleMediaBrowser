@@ -587,6 +587,17 @@ Defined across `store/libraryReducer.ts`, `store/settingsReducer.ts`, and
   feed the estimate. Settings → Library analysis (`components/LibraryAnalysisSection.tsx`) holds
   the switches, setup sheet, progress and "Analyse library now" (screen kept on).
 
+  **Playback issues** (M4) are never stored: `scripts/playbackIssues.ts` (pure) turns a file's
+  probe, its check from *this* device (others count as not checked) and an `IssueContext` (device
+  profile and display HDR types from `settingsReducer.libraryAnalysisDevice`, which the service
+  records; the remembered audio language) into ranked issue codes (plan §5.2), rolled up for
+  folders and audiobooks. `store/playbackIssueSelectors.ts` holds the selectors (issues of any
+  files, the library-wide list and codec counts for Settings) and `hooks/usePlaybackIssues.ts`
+  the hook behind `IssueBadge` (red/amber mark on `PosterBox` and `ListItem`, hidden in edit mode
+  on posters). They show only while the compatibility part is on. The Library analysis page lists
+  the items (`PlaybackIssuesList`), and the edit screen shows the item's lines
+  (`PlaybackIssuesSection`).
+
 Provider/data-source resolution follows a strict override chain, applied
 consistently in `MetadataService` and the UI: **per-item override →
 per-source-folder `metadataSource` → global `settings.dataSource`.**
@@ -1110,7 +1121,16 @@ episode or Personal video in `MediaBrowserScreen` runs `playVideoInApp`:
     explicit `false` counts. The player is paused and a ref keeps the ready handler from
     calling `play()` (it still seeks to `startAt`). The prompt adds "Play anyway", which
     dismisses it and plays the sound only. An unsupported *audio* codec (a silent video) is not
-    detected: expo-video's `AudioTrack` has no support flag.
+    detected here: expo-video's `AudioTrack` has no support flag. Library analysis catches it
+    beforehand (`known`, below).
+  - `known`: with the compatibility check on, the screen first asks library analysis
+    (`issuesForFiles` + `knownPlaybackError`) whether this file has a known decoder error
+    (`unsupported-container`, `no-video-decoder`, `no-audio-decoder`, `decode-failed`; not
+    `unreadable`, which may be transient). If so the player is created with no source (nothing
+    loads, no timeout), and the prompt (`knownErrorPrompt`: heading, message, codec names) offers
+    "Open in another app" or "Try anyway", which creates the player with the file and carries on
+    as normal. `AudiobookPlayer.startLoad` does the same for a part: it sets the error without
+    loading, and the next play press loads it for real.
   - `slow`: a `LOAD_TIMEOUT_MS` (30 s) timer starts when the screen mounts and is cleared by the
     first `readyToPlay` or an `error`. If it fires first, "This video is taking a while"
     appears with "Keep waiting" (dismisses it; the timer is not re-armed). If the video

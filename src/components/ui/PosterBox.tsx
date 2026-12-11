@@ -5,6 +5,7 @@ import type { ImageLoadEventData } from 'expo-image';
 import type { VideoThumbnail } from 'expo-video';
 import { ThemedText } from '@/components/ThemedText';
 import { DurationPill } from '@/components/ui/DurationPill';
+import { IssueBadge } from '@/components/ui/IssueBadge';
 import { ListenProgressBar } from '@/components/ui/ListenProgressBar';
 import { WatchProgressBar } from '@/components/ui/WatchProgressBar';
 import { WatchedBadge } from '@/components/ui/WatchedBadge';
@@ -175,6 +176,8 @@ export function PosterBox({
             <ThemedText style={styles.editOverlayIcon}>✏️</ThemedText>
           </TouchableOpacity>
         )}
+        {/* Playback problem mark (top-right; the edit pencil has that corner in edit mode) */}
+        {!editMode && <IssueBadge variant="poster" fileKey={audiobookPartPath ?? watchKey} fileKeys={watchKeys} />}
         {/* Watched tick (and, in edit mode, the manual watched toggle) */}
         <WatchedBadge
           variant="poster"

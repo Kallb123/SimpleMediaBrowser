@@ -1,5 +1,6 @@
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { ThemedText } from '@/components/ThemedText';
+import { IssueBadge } from '@/components/ui/IssueBadge';
 import { ListenProgressBar } from '@/components/ui/ListenProgressBar';
 import { WatchProgressBar } from '@/components/ui/WatchProgressBar';
 import { WatchedBadge } from '@/components/ui/WatchedBadge';
@@ -74,6 +75,7 @@ export function ListItem({
         <ThemedText style={styles.label} numberOfLines={1}>{label}</ThemedText>
         {subtitle ? <ThemedText style={styles.subtitle} numberOfLines={1}>{subtitle}</ThemedText> : null}
       </View>
+      <IssueBadge variant="list" fileKey={audiobookPartPath ?? watchKey} fileKeys={watchKeys} />
       <WatchedBadge
         variant="list"
         watchKey={watchKey}

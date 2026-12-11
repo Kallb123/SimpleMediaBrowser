@@ -138,6 +138,7 @@ done.
 | Library analysis M0 spike (native probe / support check / loudness, Analysis lab) | `modules/zibo-media-analysis/`, `src/scripts/analysisLab.ts`, `src/app/analysislab.tsx`, `docs/library-analysis-m0.md` |
 | Library analysis stored data (probes, playback checks, loudness; prune on rescan) | `src/scripts/libraryAnalysis.ts`, `src/store/libraryReducer.ts`, `docs/library-analysis-plan.md` §9, ARCHITECTURE.md §6 |
 | Library analysis background service, settings, estimate | `src/scripts/LibraryAnalysisService.ts`, `src/components/LibraryAnalysisSection.tsx`, `docs/library-analysis-plan.md` §3.4–3.5 |
+| Playback compatibility issues (ranking, badges, issues list, player fast path) | `src/scripts/playbackIssues.ts`, `src/store/playbackIssueSelectors.ts`, `src/components/ui/IssueBadge.tsx`, `src/components/PlaybackIssuesList.tsx`, `docs/library-analysis-plan.md` §5 |
 
 ## Notes for future edits to this file
 

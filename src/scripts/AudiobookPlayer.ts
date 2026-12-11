@@ -4,6 +4,7 @@ import type { AudioPlayer, AudioStatus } from 'expo-audio';
 import { librarySink } from '@/scripts/librarySink';
 import { logger } from '@/scripts/Logger';
 import { audioPartFiles } from '@/scripts/libraryUtils';
+import { fileIssues, knownErrorPrompt, knownPlaybackError } from '@/scripts/playbackIssues';
 import { resolveStartPoint, rewindOnResume } from '@/scripts/audiobookProgress';
 import { clearListenProgress, markWatched, setAudiobookLastOpened, setFileDurations, setListenProgress } from '@/store/libraryReducer';
 import type { IMediaAudiobook } from '@/store/libraryReducer';
@@ -91,6 +92,8 @@ export class AudiobookPlayer {
     private readonly listeners = new Set<() => void>();
 
     private pending: PendingLoad | null = null;
+    /** The part whose known error was just shown instead of loading it; the next attempt loads it. */
+    private skippedKnown: string | null = null;
     private loadToken = 0;
     /** Length of the loaded part in seconds (0 until known). */
     private partDuration = 0;
@@ -166,13 +169,14 @@ export class AudiobookPlayer {
     togglePlayPause(): void {
         const now = this.snapshot;
         const player = this.player;
-        if (!now || !player) return;
+        if (!now) return;
         if (now.finished || now.error) {
-            // Start over after the last part, or retry after a failed load.
+            // Start over after the last part, or retry after a failed load (or a skipped known error,
+            // which may have come before the native player was ever created).
             void this.play(now.audiobook, now.error ? now.partIndex : undefined);
             return;
         }
-        if (this.pending) return;
+        if (!player || this.pending) return;
         if (this.isPlaying()) player.pause();
         else this.resume();
     }
@@ -285,6 +289,18 @@ export class AudiobookPlayer {
             sleepTimer: this.snapshot?.sleepTimer ?? null,
         });
 
+        // Library analysis already knows this part won't play here (plan §5.3): say so at once instead
+        // of loading it. Pressing play again (the retry) loads it for real.
+        const known = this.knownError(part.parsedPath);
+        if (known && this.skippedKnown !== part.parsedPath) {
+            this.skippedKnown = part.parsedPath;
+            this.pending = null;
+            logger.log(TAG, `Library analysis found a known error for ${part.parsedPath}; not loading it`);
+            if (this.snapshot) this.setSnapshot({ ...this.snapshot, error: known });
+            return;
+        }
+        this.skippedKnown = null;
+
         try {
             const player = this.ensurePlayer();
             if (!this.audioModeSet) {
@@ -336,6 +352,22 @@ export class AudiobookPlayer {
             const now = this.snapshot;
             this.fail(pending.token, `Part ${now ? now.partIndex + 1 : '?'} of ${now?.folderKey ?? '?'} did not load`);
         }
+    }
+
+    /** The message for a known playback error of this part, when the compatibility check found one. */
+    private knownError(parsedPath: string): string | null {
+        const state = librarySink.getState();
+        if (!state.settingsReducer.libraryAnalysis?.compatibility) return null;
+        const lib = state.libraryReducer;
+        const probe = lib.probes?.[parsedPath];
+        const check = lib.playbackChecks?.[parsedPath];
+        const device = state.settingsReducer.libraryAnalysisDevice;
+        // Audio-only files use neither sidecar subtitles, HDR nor the audio language preference.
+        const issues = fileIssues(probe, check, 0, { deviceProfile: device?.profileHash ?? null, hdrTypes: null, preferredAudioLanguage: null });
+        const code = knownPlaybackError(issues);
+        if (!code) return null;
+        const { heading, detail } = knownErrorPrompt(code, probe, check);
+        return `${heading}${detail ? ` (${detail})` : ''}. Tap play to try anyway.`;
     }
 
     private fail(token: number, message: string, error?: unknown): void {

@@ -4,10 +4,12 @@ import libraryReducer, {
   setAudiobooks,
   setListenProgress,
   setMediaOverride,
+  setPlaybackChecks,
+  setProbes,
 } from '@/store/libraryReducer';
 import type { IListenProgress, IMediaAudiobook } from '@/store/libraryReducer';
 import scanReducer from '@/store/scanReducer';
-import settingsReducer, { setAudiobookPlaybackRate, setAudiobookRewindSeconds } from '@/store/settingsReducer';
+import settingsReducer, { setAudiobookPlaybackRate, setAudiobookRewindSeconds, setLibraryAnalysis, setLibraryAnalysisDevice } from '@/store/settingsReducer';
 import { setLibrarySink } from '@/scripts/librarySink';
 import type { LibrarySink } from '@/scripts/librarySink';
 import { logger } from '@/scripts/Logger';
@@ -179,6 +181,36 @@ describe('AudiobookPlayer', () => {
     expect(AudiobookPlayer.getInstance()).toBe(service);
     (AudiobookPlayer as any)._instance = null;
     expect(AudiobookPlayer.getInstance()).not.toBe(service);
+  });
+
+  // ── Known errors from library analysis (plan §5.3) ─────────────────────────
+
+  describe('known playback errors', () => {
+    const markUndecodable = (n: number) => {
+      store.dispatch(setLibraryAnalysis({ compatibility: true }));
+      store.dispatch(setLibraryAnalysisDevice({ profileHash: 'dev', hdrTypes: [] }));
+      store.dispatch(setProbes({ [partPath(n)]: { fingerprint: '1', probedAt: 1, tracks: [{ index: 0, kind: 'audio', kindIndex: 0, mimeType: 'audio/x-ms-wma', isDefault: true, isForced: false }] } }));
+      store.dispatch(setPlaybackChecks({ [partPath(n)]: { deviceProfile: 'dev', checkedAt: 1, support: { 0: 'unsupported-type' } } }));
+    };
+
+    it('shows the error without loading the part, and loads it when play is pressed again', async () => {
+      markUndecodable(1);
+      await service.play(book);
+      expect(createAudioPlayer).not.toHaveBeenCalled();
+      expect(service.getSnapshot()?.error).toBe("This file can't be played here (audio/x-ms-wma). Tap play to try anyway.");
+
+      service.togglePlayPause();
+      await flush();
+      expect(mockPlayer.replace).toHaveBeenCalledWith(partUri(1));
+      expect(service.getSnapshot()?.error).toBeNull();
+    });
+
+    it('loads normally while the compatibility check is off or the verdict is from another device', async () => {
+      markUndecodable(1);
+      store.dispatch(setLibraryAnalysisDevice({ profileHash: 'other', hdrTypes: [] }));
+      await service.play(book);
+      expect(mockPlayer.replace).toHaveBeenCalledWith(partUri(1));
+    });
   });
 
   // ── Starting playback ──────────────────────────────────────────────────────

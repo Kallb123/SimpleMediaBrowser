@@ -677,6 +677,28 @@ now". Jest covers the estimate arithmetic (pure TS).
 an error and a warning before playing, and pressing play on the DTS file goes straight
 to the external-player offer.
 
+*Status (2026-12-11):* built; the exit check needs the Fire HD. Notes and differences from §5:
+
+- `playbackIssues.ts` covers every §5.2 code. Verdicts from another device profile count as "not
+  checked", so only probe-based issues show until the service re-checks. The device's profile
+  hash and display HDR types are recorded in settings (`libraryAnalysisDevice`) by the service, so
+  issues can be computed without a native call.
+- `may-stutter` comes from the decode test only (below 1.2× realtime). A video track rated
+  `exceeds-capabilities` (resolution or frame rate past the decoder's limits) is already
+  `no-video-decoder`, since M0 showed those tracks don't play.
+- `hdr-unsupported`: a PQ or Dolby Vision track needs HDR10, HDR10+ or Dolby Vision on the
+  display, an HLG track needs HLG. Not raised until the display is known.
+- `preferred-audio-unsupported`: the remembered language's track (same matching as the player),
+  else the file's default, is unplayable while another track plays.
+- Badges show on files and on folders (worst of the files below), only while the compatibility
+  part is on, and not on posters in edit mode (the pencil uses that corner).
+- The Playback issues list expands a row to its lines and an "Open in another app" button rather
+  than navigating to the item, since browse screens have no deep link to one item yet. The codec
+  breakdown sits under it.
+- Item details are on the edit screen ("Playback on this device").
+- The fast path skips `unreadable` (storage may be back). "Try anyway" (video) or pressing play
+  again (audiobook) loads the file normally.
+
 ### M5 — Loudness measurement
 
 Add `measureLoudness` (option B: vendored `libebur128`, CMake, JNI; or C if M0 says so).
