@@ -177,18 +177,19 @@ describe('wording', () => {
     expect(codecName('audio/x-unknown')).toBe('audio/x-unknown');
   });
 
-  it('names the codecs that fail in item lines and the player prompt', () => {
+  it('names failing codecs in item lines, but keeps the player prompt plain', () => {
     const p = probe([H264(), DTS(), track('audio', 'audio/true-hd'), SRT()]);
     const c = check(p, { 1: 'unsupported-subtype', 2: 'unsupported-subtype' });
     expect(issueMessage('no-audio-decoder', p, c)).toBe("No sound: this device can't decode DTS and Dolby TrueHD. Try the external player.");
-    expect(knownErrorPrompt('no-audio-decoder', p, c)).toEqual({
-      heading: 'This video would have no sound',
-      message: "This device can't decode the sound in this video. Another app on this device might be able to play it.",
-      detail: 'DTS and Dolby TrueHD',
+    expect(knownErrorPrompt('no-audio-decoder', p)).toEqual({
+      heading: 'This video has no sound here',
+      message: 'Another video app might play it with sound.',
     });
+    expect(knownErrorPrompt('no-video-decoder', p).heading).toBe("The picture won't show here");
+    expect(knownErrorPrompt('decode-failed', p).heading).toBe("This video won't play here");
     reset();
     const book = probe([track('audio', 'audio/x-ms-wma')]);
-    expect(knownErrorPrompt('no-audio-decoder', book, check(book, { 0: 'unsupported-type' })).heading).toBe("This file can't be played here");
+    expect(knownErrorPrompt('no-audio-decoder', book)).toEqual({ heading: "This won't play here", message: 'Another app might be able to play it.' });
   });
 
   it('has a line for every code', () => {

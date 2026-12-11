@@ -1127,7 +1127,7 @@ episode or Personal video in `MediaBrowserScreen` runs `playVideoInApp`:
     (`issuesForFiles` + `knownPlaybackError`) whether this file has a known decoder error
     (`unsupported-container`, `no-video-decoder`, `no-audio-decoder`, `decode-failed`; not
     `unreadable`, which may be transient). If so the player is created with no source (nothing
-    loads, no timeout), and the prompt (`knownErrorPrompt`: heading, message, codec names) offers
+    loads, no timeout), and the prompt (`knownErrorPrompt`: a short, child-friendly heading and message, no codec names) offers
     "Open in another app" or "Try anyway", which creates the player with the file and carries on
     as normal. `AudiobookPlayer.startLoad` does the same for a part: it sets the error without
     loading, and the next play press loads it for real.

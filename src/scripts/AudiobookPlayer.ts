@@ -366,8 +366,8 @@ export class AudiobookPlayer {
         const issues = fileIssues(probe, check, 0, { deviceProfile: device?.profileHash ?? null, hdrTypes: null, preferredAudioLanguage: null });
         const code = knownPlaybackError(issues);
         if (!code) return null;
-        const { heading, detail } = knownErrorPrompt(code, probe, check);
-        return `${heading}${detail ? ` (${detail})` : ''}. Tap play to try anyway.`;
+        // Short, like the player's own load error: the play button retries, the pill offers another app.
+        return `${knownErrorPrompt(code, probe).heading}.`;
     }
 
     private fail(token: number, message: string, error?: unknown): void {

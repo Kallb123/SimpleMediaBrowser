@@ -326,47 +326,19 @@ export function issueMessage(code: IssueCode, probe?: IMediaProbe, check?: IPlay
 }
 
 /**
- * What the player says when it skips loading a file with a known error (§5.3 fast path):
- * `detail` names the codecs involved when the probe says which.
+ * What the player says when it skips loading a file with a known error (§5.3 fast path). Kept as
+ * short and plain as the player's other prompts, since a child may be the one reading it: no codec
+ * names (those are in the issues list and the edit screen).
  */
-export function knownErrorPrompt(
-    code: IssueCode,
-    probe: IMediaProbe | undefined,
-    check: IPlaybackCheck | undefined,
-): { heading: string; message: string; detail?: string } {
-    const codecsOf = (kind: IProbeTrack['kind']) => {
-        const tracks = probe?.tracks.filter((t) => t.kind === kind) ?? [];
-        const bad = tracks.filter((t) => {
-            const s = check?.support[t.index];
-            return s !== undefined && !isTrackPlayable(t.kind, s);
-        });
-        return codecList(bad.length > 0 ? bad : tracks) || undefined;
-    };
+export function knownErrorPrompt(code: IssueCode, probe: IMediaProbe | undefined): { heading: string; message: string } {
     const audioOnly = !!probe && tracksOf(probe, 'video').length === 0;
-    const thing = audioOnly ? 'file' : 'video';
-    switch (code) {
-        case 'no-audio-decoder':
-            return {
-                heading: audioOnly ? "This file can't be played here" : 'This video would have no sound',
-                message: `This device can't decode the sound in this ${thing}. Another app on this device might be able to play it.`,
-                detail: codecsOf('audio'),
-            };
-        case 'no-video-decoder':
-            return {
-                heading: "The picture can't be shown",
-                message: "This device can't show the picture in this video, so you'd only hear the sound. Another video app might show it.",
-                detail: codecsOf('video'),
-            };
-        case 'decode-failed':
-            return {
-                heading: `This ${thing} won't play here`,
-                message: `It failed a test play on this device. Another app on this device might be able to play it.`,
-            };
-        default:
-            return {
-                heading: `This ${thing} won't play here`,
-                message: `The in-app player doesn't support this type of file. Another app on this device might be able to play it.`,
-                detail: probe?.container,
-            };
+    if (code === 'no-audio-decoder' && !audioOnly) {
+        return { heading: "This video has no sound here", message: 'Another video app might play it with sound.' };
     }
+    if (code === 'no-video-decoder') {
+        return { heading: "The picture won't show here", message: 'Another video app might show it.' };
+    }
+    return audioOnly
+        ? { heading: "This won't play here", message: 'Another app might be able to play it.' }
+        : { heading: "This video won't play here", message: 'Another video app might be able to play it.' };
 }

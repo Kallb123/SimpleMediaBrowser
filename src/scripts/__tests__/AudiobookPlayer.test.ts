@@ -197,7 +197,7 @@ describe('AudiobookPlayer', () => {
       markUndecodable(1);
       await service.play(book);
       expect(createAudioPlayer).not.toHaveBeenCalled();
-      expect(service.getSnapshot()?.error).toBe("This file can't be played here (audio/x-ms-wma). Tap play to try anyway.");
+      expect(service.getSnapshot()?.error).toBe("This won't play here.");
 
       service.togglePlayPause();
       await flush();

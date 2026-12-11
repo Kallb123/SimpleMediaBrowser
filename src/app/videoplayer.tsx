@@ -60,7 +60,7 @@ type Problem =
   | { kind: 'slow' }
   | { kind: 'manual' }
   /** Library analysis already knows this file won't play here (plan §5.3): shown before loading anything. */
-  | { kind: 'known'; heading: string; message: string; detail?: string };
+  | { kind: 'known'; icon: 'volume-mute-outline' | 'eye-off-outline' | 'sad-outline'; heading: string; message: string };
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
 
@@ -102,10 +102,9 @@ const describeProblem = (problem: Problem): ProblemDescription => {
       };
     case 'known':
       return {
-        icon: 'sad-outline',
+        icon: problem.icon,
         heading: problem.heading,
         message: problem.message,
-        detail: problem.detail,
         dismiss: { label: 'Try anyway', icon: 'play' },
       };
     case 'manual':
@@ -265,7 +264,8 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
     if (!code) return null;
     logger.log(TAG, `Library analysis found "${code}" for ${parsedPath}; not loading it`);
     const lib = state.libraryReducer;
-    return { kind: 'known', ...knownErrorPrompt(code, lib.probes[parsedPath], lib.playbackChecks[parsedPath]) };
+    const icon = code === 'no-audio-decoder' ? 'volume-mute-outline' : code === 'no-video-decoder' ? 'eye-off-outline' : 'sad-outline';
+    return { kind: 'known', icon, ...knownErrorPrompt(code, lib.probes[parsedPath]) };
   });
   const [tryAnyway, setTryAnyway] = useState(false);
   const skipLoad = knownProblem !== null && !tryAnyway;
