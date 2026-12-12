@@ -1,6 +1,8 @@
 import reducer, {
   recordLibraryAnalysisTimings,
   selectLibraryAnalysis,
+  selectLibraryAnalysisDevice,
+  setLibraryAnalysisDevice,
   selectLibraryAnalysisEnabled,
   selectLibraryAnalysisTimings,
   setLibraryAnalysis,
@@ -36,5 +38,11 @@ describe('library analysis settings', () => {
     expect(selectLibraryAnalysisTimings(root(state))).toEqual({ deviceProfile: 'dev', stages: { probe: { count: 2, avgMs: 1000 } } });
     state = reducer(state, recordLibraryAnalysisTimings({ deviceProfile: 'other', samples: [{ stage: 'decode', ms: 3000 }] }));
     expect(selectLibraryAnalysisTimings(root(state))).toEqual({ deviceProfile: 'other', stages: { decode: { count: 1, avgMs: 3000 } } });
+  });
+
+  it('remembers the device the analysis service last saw', () => {
+    expect(selectLibraryAnalysisDevice(root(init()))).toBeNull();
+    const state = reducer(init(), setLibraryAnalysisDevice({ profileHash: 'abc', hdrTypes: ['hdr10'] }));
+    expect(selectLibraryAnalysisDevice(root(state))).toEqual({ profileHash: 'abc', hdrTypes: ['hdr10'] });
   });
 });

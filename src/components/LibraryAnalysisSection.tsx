@@ -10,6 +10,7 @@ import { Alert, Button, Modal, Pressable, StyleSheet, Switch, TouchableOpacity, 
 import { useDispatch, useSelector } from 'react-redux';
 import { ThemedText } from '@/components/ThemedText';
 import { ActionRow, GroupHeading, SettingRow, SwitchRow, rowStyles } from '@/components/SettingsRows';
+import { PlaybackIssuesList } from '@/components/PlaybackIssuesList';
 import { useTheme } from '@/hooks/use-theme';
 import { LibraryAnalysisService } from '@/scripts/LibraryAnalysisService';
 import { estimateMs, formatEstimate, listAnalysisFiles, planAnalysisWork, workCounts } from '@/scripts/libraryAnalysis';
@@ -33,10 +34,10 @@ const COMPAT_DESCRIPTION = "Finds files that won't play in the app on this devic
 const NORMALISE_DESCRIPTION = 'Plays everything at the same loudness. Coming in a later update.';
 
 /** One-line summary for the Settings category list. */
-export function libraryAnalysisSummary(parts: LibraryAnalysisSettings, running: boolean): string {
+export function libraryAnalysisSummary(parts: LibraryAnalysisSettings, running: boolean, issueCounts?: string | null): string {
   if (!parts.compatibility && !parts.normalisation) return 'Off';
   const on = [parts.compatibility && 'Playback check', parts.normalisation && 'Audio levels'].filter(Boolean).join(' · ');
-  return running ? `${on} · running` : on;
+  return [on, running && 'running', parts.compatibility && issueCounts].filter(Boolean).join(' · ');
 }
 
 export function LibraryAnalysisSection() {
@@ -154,6 +155,8 @@ export function LibraryAnalysisSection() {
       {progress.running && progress.foreground && (
         <ThemedText style={rowStyles.hintText}>The screen stays on until this finishes. Locking it can interrupt the check.</ThemedText>
       )}
+
+      {parts.compatibility && <PlaybackIssuesList />}
 
       <GroupHeading>Actions</GroupHeading>
       <ActionRow

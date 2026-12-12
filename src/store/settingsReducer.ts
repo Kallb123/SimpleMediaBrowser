@@ -109,6 +109,13 @@ interface SettingsState {
   libraryAnalysis: LibraryAnalysisSettings
   /** This device's measured cost per analysis stage, for the time estimate (§3.4). Null until something ran. */
   libraryAnalysisTimings: AnalysisTimings | null
+  /** This device's profile hash and display HDR types, as the analysis service last read them (issue checks). */
+  libraryAnalysisDevice: LibraryAnalysisDevice | null
+}
+
+export interface LibraryAnalysisDevice {
+  profileHash: string
+  hdrTypes: string[]
 }
 
 export interface LibraryAnalysisSettings {
@@ -155,6 +162,7 @@ const initialState: SettingsState = {
   personalLayout: 'folders',
   libraryAnalysis: { compatibility: false, normalisation: false },
   libraryAnalysisTimings: null,
+  libraryAnalysisDevice: null,
 }
 
 // Stable fallback for persisted state that predates bedtime mode, so selectors don't
@@ -295,10 +303,13 @@ export const settingsSlice = createSlice({
     recordLibraryAnalysisTimings: (state, action: PayloadAction<{ deviceProfile: string; samples: { stage: AnalysisStage; ms: number }[] }>) => {
       state.libraryAnalysisTimings = recordStageTimings(state.libraryAnalysisTimings, action.payload.deviceProfile, action.payload.samples);
     },
+    setLibraryAnalysisDevice: (state, action: PayloadAction<LibraryAnalysisDevice>) => {
+      state.libraryAnalysisDevice = action.payload;
+    },
   },
 })
 
-export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoExternalAppButtonEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout, setLibraryAnalysis, recordLibraryAnalysisTimings } = settingsSlice.actions;
+export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoExternalAppButtonEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout, setLibraryAnalysis, recordLibraryAnalysisTimings, setLibraryAnalysisDevice } = settingsSlice.actions;
 
 // Other code such as selectors can use the imported `RootState` type
 export const selectMediaSources = (state: RootState) => state.settingsReducer.mediaSources ?? [];
@@ -373,3 +384,4 @@ export const selectLibraryAnalysisEnabled = (state: RootState): boolean => {
   return parts.compatibility || parts.normalisation;
 };
 export const selectLibraryAnalysisTimings = (state: RootState): AnalysisTimings | null => state.settingsReducer.libraryAnalysisTimings ?? null;
+export const selectLibraryAnalysisDevice = (state: RootState): LibraryAnalysisDevice | null => state.settingsReducer.libraryAnalysisDevice ?? null;

@@ -36,7 +36,7 @@ import {
 import type { AnalysisFile, AnalysisStage, IPlaybackCheck, PlaybackCheckMap, ProbeMap } from '@/scripts/libraryAnalysis';
 import { retainPlaybackChecksFor, setPlaybackChecks, setProbes } from '@/store/libraryReducer';
 import { setAnalysisProgress, IDLE_ANALYSIS_PROGRESS } from '@/store/scanReducer';
-import { recordLibraryAnalysisTimings } from '@/store/settingsReducer';
+import { recordLibraryAnalysisTimings, setLibraryAnalysisDevice } from '@/store/settingsReducer';
 
 const TAG = 'LibraryAnalysis';
 
@@ -98,10 +98,21 @@ export class LibraryAnalysisService {
         return this.profile;
     }
 
-    /** Asks the native side for the device profile (cached). Null without the module. */
+    /**
+     * Asks the native side for the device profile (cached), and records its hash and display HDR
+     * types in settings when they changed, for the issue checks (M4). Null without the module.
+     */
     async deviceProfile(): Promise<string | null> {
         if (!this.native) return null;
-        if (!this.profile) this.profile = (await this.native.deviceProfile()).profileHash;
+        if (!this.profile) {
+            const profile = await this.native.deviceProfile();
+            this.profile = profile.profileHash;
+            const hdrTypes = [...(profile.display?.hdrTypes ?? [])].sort();
+            const stored = librarySink.getState().settingsReducer.libraryAnalysisDevice;
+            if (stored?.profileHash !== profile.profileHash || stored.hdrTypes.join() !== hdrTypes.join()) {
+                librarySink.dispatch(setLibraryAnalysisDevice({ profileHash: profile.profileHash, hdrTypes }));
+            }
+        }
         return this.profile;
     }
 

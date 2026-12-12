@@ -20,6 +20,9 @@ import { Dropdown } from '@/components/Dropdown';
 import { ActionRow, GroupHeading, SettingRow, SwitchRow } from '@/components/SettingsRows';
 import { LibraryAnalysisSection, libraryAnalysisSummary } from '@/components/LibraryAnalysisSection';
 import { selectAnalysisProgress } from '@/store/scanReducer';
+import { issueCountsLabel } from '@/components/PlaybackIssuesList';
+import { selectLibraryIssueSummary } from '@/store/playbackIssueSelectors';
+import type { RootState } from '@/store/store';
 import { KeyboardAwareForm } from '@/components/KeyboardAwareForm';
 import { useKeyboardAwareScroll } from '@/hooks/useKeyboardAwareScroll';
 import { logger } from '@/scripts/Logger';
@@ -268,6 +271,7 @@ export default function SettingsPrompt() {
   const [exportIncludeAnalysis, setExportIncludeAnalysis] = useState(true);
   const libraryAnalysis = useSelector(selectLibraryAnalysis);
   const analysisProgress = useSelector(selectAnalysisProgress);
+  const issueCounts = useSelector((s: RootState) => (selectLibraryAnalysis(s).compatibility ? selectLibraryIssueSummary(s).counts : null));
 
   const dispatch = useDispatch();
   const settingsPassword = useSelector(selectPassword);
@@ -892,7 +896,7 @@ export default function SettingsPrompt() {
         if (audiobookPlayer === 'external') return 'External app';
         return `In-app player${audiobookRewindSeconds > 0 ? ` · rewinds ${audiobookRewindSeconds} s on resume` : ''}`;
       case 'analysis':
-        return libraryAnalysisSummary(libraryAnalysis, analysisProgress.running);
+        return libraryAnalysisSummary(libraryAnalysis, analysisProgress.running, issueCounts && issueCountsLabel(issueCounts));
       case 'parental':
         return `${password ? 'Password set' : 'No password'} · ${bedtimeEnabled ? bedtimeSummary : 'bedtime off'}`;
       case 'backup':

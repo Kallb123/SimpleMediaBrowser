@@ -17,6 +17,8 @@ import type {
     TrackSupport,
 } from '@modules/zibo-media-analysis';
 import { isTrackPlayable, selectedTrack } from '@/scripts/libraryAnalysis';
+import { ISSUE_SEVERITY, MIN_REALTIME_FACTOR, worstSeverity } from '@/scripts/playbackIssues';
+import type { IssueCode, IssueSeverity } from '@/scripts/playbackIssues';
 
 // ─── Sampling windows (plan §6.3) ────────────────────────────────────────────
 
@@ -89,46 +91,9 @@ function isHdrTrack(track: ProbeTrack): boolean {
 
 // ─── Predicted outcome (plan §5.2) ───────────────────────────────────────────
 
-export type IssueCode =
-    | 'unreadable'
-    | 'unsupported-container'
-    | 'no-video-decoder'
-    | 'no-audio-decoder'
-    | 'decode-failed'
-    | 'preferred-audio-unsupported'
-    | 'subtitles-unsupported'
-    | 'may-stutter'
-    | 'subtitles-basic-styling'
-    | 'no-subtitles';
-
-export type IssueSeverity = 'error' | 'warning' | 'info';
-
-export const ISSUE_SEVERITY: Record<IssueCode, IssueSeverity> = {
-    unreadable: 'error',
-    'unsupported-container': 'error',
-    'no-video-decoder': 'error',
-    'no-audio-decoder': 'error',
-    'decode-failed': 'error',
-    'preferred-audio-unsupported': 'warning',
-    'subtitles-unsupported': 'warning',
-    'may-stutter': 'warning',
-    'subtitles-basic-styling': 'info',
-    'no-subtitles': 'info',
-};
-
-/** Worst severity among the issue codes, or null when there are none. Unknown codes count as info. */
-export function worstSeverity(issues: readonly string[]): IssueSeverity | null {
-    let worst: IssueSeverity | null = null;
-    const rank: Record<IssueSeverity, number> = { info: 1, warning: 2, error: 3 };
-    for (const code of issues) {
-        const sev = ISSUE_SEVERITY[code as IssueCode] ?? 'info';
-        if (worst === null || rank[sev] > rank[worst]) worst = sev;
-    }
-    return worst;
-}
-
-/** Decode must run at least this many content-seconds per wall-second, or `may-stutter` is raised. */
-export const MIN_REALTIME_FACTOR = 1.2;
+// Issue codes, severities and the stutter threshold are shared with the library (M4).
+export { ISSUE_SEVERITY, MIN_REALTIME_FACTOR, worstSeverity };
+export type { IssueCode, IssueSeverity };
 
 export interface PredictedOutcome {
     opens: boolean;
