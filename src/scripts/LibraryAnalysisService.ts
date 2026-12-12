@@ -4,7 +4,11 @@
  *
  *   1. probe  — headers only (`probe`), stored as device-independent facts (`probes`);
  *   2. check  — Media3's verdict per track from those facts (`checkSupport`, no file I/O);
- *   3. decode — a short real decode of the tracks the player would pick (`decodeTest`).
+ *   3. decode — (compatibility on) a short real decode of the tracks the player would pick
+ *      (`decodeTest`);
+ *   4. loudness — (normalisation on) sampled loudness of the track the player would pick
+ *      (`measureLoudness`), grouped per season / audiobook as `loudnessPlan.ts` plans it (M5).
+ *      Files with a known playback error are skipped: the player hands them to another app.
  *
  * Stages run in that order over everything, so the cheap, useful results come first. Work is
  * re-planned from the stored data on every run (`planAnalysisWork`), so there is no separate queue
@@ -12,8 +16,9 @@
  *
  * - Runs after every completed scan (and when a part is switched on); a scan or video playback
  *   pauses it. Like FileScanner it talks to the store only through `librarySink`.
- * - A background run decode-tests at most {@link BACKGROUND_DECODE_BUDGET} files; "Analyse library
- *   now" (`foreground`) does everything and keeps the screen on, because locking it can make the
+ * - A background run decode-tests at most {@link BACKGROUND_DECODE_BUDGET} files and makes at most
+ *   {@link BACKGROUND_LOUDNESS_BUDGET} loudness measurements; "Analyse library now" (`foreground`)
+ *   does everything and keeps the screen on, because locking it can make the
  *   system take the decoder away (M0).
  * - A decoder taken back by the system (`reclaimed`) ends the run without recording anything for
  *   that file; it is retried {@link RECLAIM_RETRY_MS} later.
@@ -21,11 +26,24 @@
  */
 import { ZiboMediaAnalysis } from '@modules/zibo-media-analysis';
 import type { DecodeTestResult } from '@modules/zibo-media-analysis';
+import {
+    BACKGROUND_LOUDNESS_BUDGET,
+    bookEntry,
+    fileLoudness,
+    inheritedEntry,
+    itemEntry,
+    jobMeasurements,
+    loudnessMeasurements,
+    planLoudnessWork,
+    sampleWindows,
+} from '@/scripts/loudnessPlan';
+import type { FileLoudness, LoudnessFile, LoudnessJob } from '@/scripts/loudnessPlan';
 import { librarySink } from '@/scripts/librarySink';
 import { logger } from '@/scripts/Logger';
 import { createThrottledDispatcher } from '@/scripts/throttledDispatch';
 import {
     estimateMs,
+    fingerprintOf,
     listAnalysisFiles,
     planAnalysisWork,
     selectedTrack,
@@ -33,8 +51,8 @@ import {
     verdictsOf,
     workCounts,
 } from '@/scripts/libraryAnalysis';
-import type { AnalysisFile, AnalysisStage, IPlaybackCheck, PlaybackCheckMap, ProbeMap } from '@/scripts/libraryAnalysis';
-import { retainPlaybackChecksFor, setPlaybackChecks, setProbes } from '@/store/libraryReducer';
+import type { AnalysisFile, AnalysisStage, IPlaybackCheck, LoudnessMap, PlaybackCheckMap, ProbeMap } from '@/scripts/libraryAnalysis';
+import { retainPlaybackChecksFor, setLoudnessEntries, setPlaybackChecks, setProbes } from '@/store/libraryReducer';
 import { setAnalysisProgress, IDLE_ANALYSIS_PROGRESS } from '@/store/scanReducer';
 import { recordLibraryAnalysisTimings, setLibraryAnalysisDevice } from '@/store/settingsReducer';
 
@@ -43,7 +61,7 @@ const TAG = 'LibraryAnalysis';
 /** The native calls the service uses; injectable so tests can run it without the module. */
 export type AnalysisNative = Pick<
     NonNullable<typeof ZiboMediaAnalysis>,
-    'deviceProfile' | 'probe' | 'checkSupport' | 'decodeTest' | 'cancel' | 'setKeepScreenOn'
+    'deviceProfile' | 'probe' | 'fileStat' | 'checkSupport' | 'decodeTest' | 'measureLoudness' | 'cancel' | 'setKeepScreenOn'
 >;
 
 /** Decode tests a background run does before stopping (each costs a few seconds of decoding). */
@@ -78,6 +96,8 @@ export class LibraryAnalysisService {
     private timer: ReturnType<typeof setTimeout> | null = null;
     private keepingScreenOn = false;
     private profile: string | null = null;
+    /** Files whose loudness measurement failed this session; not retried until the app restarts. */
+    private readonly loudnessFailed = new Set<string>();
     private readonly progress = createThrottledDispatcher((p: typeof IDLE_ANALYSIS_PROGRESS) => {
         librarySink.dispatch(setAnalysisProgress(p));
     }, 250);
@@ -201,9 +221,13 @@ export class LibraryAnalysisService {
             if (!profile) return;
             librarySink.dispatch(retainPlaybackChecksFor(profile));
 
+            const parts = librarySink.getState().settingsReducer.libraryAnalysis;
             await this.runProbes(native, foreground);
             await this.runChecks(native, profile, foreground);
-            reclaimed = await this.runDecodeTests(native, profile, foreground);
+            // Decode tests first: they're cheap (seconds) and a file that fails one is skipped by the
+            // loudness stage (~25 s each), since it will be handed to another app anyway.
+            if (parts?.compatibility) reclaimed = await this.runDecodeTests(native, profile, foreground);
+            if (parts?.normalisation && !reclaimed) await this.runLoudness(native, foreground);
             logger.log(TAG, `Run finished in ${Math.round((Date.now() - started) / 1000)} s`);
         } catch (e) {
             if (e instanceof StopRun) logger.log(TAG, 'Run stopped');
@@ -229,6 +253,32 @@ export class LibraryAnalysisService {
     private plan() {
         const lib = this.state();
         return planAnalysisWork(listAnalysisFiles(lib), lib.probes ?? {}, lib.playbackChecks ?? {}, this.profile);
+    }
+
+    private planLoudness(): LoudnessJob[] {
+        const lib = this.state();
+        const language = librarySink.getState().settingsReducer.videoAudioLanguage ?? null;
+        return planLoudnessWork(
+            { ...lib, probes: lib.probes ?? {}, playbackChecks: lib.playbackChecks ?? {}, loudness: lib.loudness ?? {} },
+            this.profile,
+            language,
+            this.loudnessFailed,
+        );
+    }
+
+    /** Items per stage still to run after the current one, for the time left (only the parts that are on). */
+    private laterCounts(from: AnalysisStage): Partial<Record<AnalysisStage, number>> {
+        const parts = librarySink.getState().settingsReducer.libraryAnalysis;
+        const work = workCounts(this.plan());
+        const all: Partial<Record<AnalysisStage, number>> = {
+            check: work.check,
+            loudness: parts?.normalisation ? loudnessMeasurements(this.planLoudness()) : 0,
+            decode: parts?.compatibility ? work.decode : 0,
+        };
+        const later: Partial<Record<AnalysisStage, number>> = {};
+        const order: AnalysisStage[] = ['probe', 'check', 'decode', 'loudness'];
+        for (const stage of order.slice(order.indexOf(from) + 1)) later[stage] = all[stage];
+        return later;
     }
 
     private checkpoint(): void {
@@ -281,9 +331,8 @@ export class LibraryAnalysisService {
 
     private async runProbes(native: AnalysisNative, foreground: boolean): Promise<void> {
         const work = this.plan();
-        const later = workCounts(work);
         let batch: ProbeMap = {};
-        await this.stage('probe', work.probe, foreground, { check: later.check, decode: later.decode }, async (file) => {
+        await this.stage('probe', work.probe, foreground, work.probe.length > 0 ? this.laterCounts('probe') : {}, async (file) => {
             try {
                 const result = await native.probe(file.uri);
                 const stored = toMediaProbe(result, Date.now());
@@ -305,7 +354,7 @@ export class LibraryAnalysisService {
     private async runChecks(native: AnalysisNative, profile: string, foreground: boolean): Promise<void> {
         const work = this.plan();
         let batch: PlaybackCheckMap = {};
-        await this.stage('check', work.check, foreground, { decode: work.decode.length }, async (file) => {
+        await this.stage('check', work.check, foreground, work.check.length > 0 ? this.laterCounts('check') : {}, async (file) => {
             const probe = this.state().probes[file.parsedPath];
             if (!probe) return false;
             try {
@@ -326,6 +375,140 @@ export class LibraryAnalysisService {
         });
     }
 
+    /**
+     * Measures loudness (M5): the jobs `planLoudnessWork` lists, one measurement at a time. A file
+     * whose size or date changed since its probe is re-probed instead (its stored facts are stale)
+     * and measured on a later run. A failed or silent measurement is not retried this session.
+     */
+    private async runLoudness(native: AnalysisNative, foreground: boolean): Promise<void> {
+        let budget = foreground ? Infinity : BACKGROUND_LOUDNESS_BUDGET;
+        // A season's probe set resolves it; the next plan then has its inherit (free) or
+        // episode-by-episode jobs, so plan again until nothing changes or the budget is spent.
+        for (let pass = 0; pass < 4; pass++) {
+            const jobs = this.planLoudness();
+            if (jobs.length === 0) return;
+            // Budget whole jobs, so a season's probe set or a book is never split across runs.
+            const chosen: LoudnessJob[] = [];
+            for (const job of jobs) {
+                const cost = jobMeasurements(job);
+                if (cost > budget) break;
+                chosen.push(job);
+                budget -= cost;
+            }
+            if (chosen.length === 0) {
+                logger.log(TAG, `Loudness budget reached; ${jobs.length} item(s) left for later runs`);
+                return;
+            }
+            const stored = await this.loudnessPass(native, chosen, foreground);
+            if (stored === 0) return;
+        }
+    }
+
+    /** Runs `jobs` (flattened to one measurement per step) and stores what they resolve to. Returns entries stored. */
+    private async loudnessPass(native: AnalysisNative, jobs: readonly LoudnessJob[], foreground: boolean): Promise<number> {
+        type Step = { job: LoudnessJob; file?: LoudnessFile; last: boolean };
+        const steps: Step[] = [];
+        for (const job of jobs) {
+            const files = job.kind === 'item' ? [job.file] : job.kind === 'group' ? job.probeSet.map((m) => m.file) : job.kind === 'book' ? job.files : [];
+            if (files.length === 0) steps.push({ job, last: true });
+            files.forEach((file, i) => steps.push({ job, file, last: i === files.length - 1 }));
+        }
+        const results = new Map<string, FileLoudness | null>();
+        let batch: LoudnessMap = {};
+        let probeBatch: ProbeMap = {};
+        let stored = 0;
+        // The stage helper walks a list for progress and timing; inherit steps measure nothing and aren't timed.
+        const items: AnalysisFile[] = steps.map((st) => ({ parsedPath: st.file?.parsedPath ?? '', uri: st.file?.uri ?? '', kind: 'video', decodeTest: false }));
+        let i = 0;
+        await this.stage('loudness', items, foreground, this.laterCounts('loudness'), async () => {
+            const step = steps[i++];
+            let counted = false;
+            if (step.file) {
+                const file = step.file;
+                const measured = await this.measureOne(native, file, (p) => { probeBatch[file.parsedPath] = p; });
+                if (measured !== undefined) {
+                    results.set(file.parsedPath, measured);
+                    counted = measured !== null;
+                }
+            }
+            if (step.last) {
+                const entries = this.resolveJob(step.job, results);
+                stored += Object.keys(entries).length;
+                Object.assign(batch, entries);
+            }
+            return counted;
+        }, () => {
+            if (Object.keys(probeBatch).length > 0) {
+                librarySink.dispatch(setProbes(probeBatch));
+                probeBatch = {};
+            }
+            if (Object.keys(batch).length === 0) return;
+            librarySink.dispatch(setLoudnessEntries(batch));
+            batch = {};
+        });
+        return stored;
+    }
+
+    /**
+     * One measurement. Returns the loudness, null when it measured nothing usable (recorded as a
+     * failure for this session), or undefined when it was skipped because the file changed (the
+     * fresh probe goes to `onReprobe`).
+     */
+    private async measureOne(native: AnalysisNative, file: LoudnessFile, onReprobe: (p: NonNullable<ReturnType<typeof toMediaProbe>>) => void): Promise<FileLoudness | null | undefined> {
+        try {
+            const now = fingerprintOf(await native.fileStat(file.uri));
+            if (now && file.fingerprint && now !== file.fingerprint) {
+                logger.log(TAG, `${file.parsedPath} changed since it was probed; probing it again`);
+                const fresh = toMediaProbe(await native.probe(file.uri), Date.now());
+                if (fresh) onReprobe(fresh);
+                return undefined;
+            }
+            const windows = sampleWindows(file.durationSeconds ?? 0);
+            const result = await native.measureLoudness(file.uri, { audioTrack: file.track, windows });
+            const measured = fileLoudness(result);
+            if (!measured) {
+                logger.warn(TAG, `Loudness of ${file.parsedPath} not measured: ${result.errorMessage ?? 'silent'}`);
+                this.loudnessFailed.add(file.parsedPath);
+            }
+            return measured;
+        } catch (e) {
+            if (LibraryAnalysisService.isCancel(e)) throw new StopRun();
+            logger.warn(TAG, `Loudness of ${file.parsedPath} threw`, e);
+            this.loudnessFailed.add(file.parsedPath);
+            return null;
+        }
+    }
+
+    /** The entries a finished job stores (from this run's `results`, and what was stored before). */
+    private resolveJob(job: LoudnessJob, results: ReadonlyMap<string, FileLoudness | null>): LoudnessMap {
+        const now = Date.now();
+        const out: LoudnessMap = {};
+        switch (job.kind) {
+            case 'item': {
+                const m = results.get(job.file.parsedPath);
+                if (m) out[job.itemKey] = itemEntry(m, job.file, now, job.groupKey);
+                break;
+            }
+            case 'group': {
+                // Store the probe set now; the next plan sees the season resolved (inherit or measure each).
+                for (const { itemKey, file } of job.probeSet) {
+                    const m = results.get(file.parsedPath);
+                    if (m) out[itemKey] = itemEntry(m, file, now, job.groupKey);
+                }
+                break;
+            }
+            case 'inherit':
+                for (const { itemKey, file } of job.members) out[itemKey] = inheritedEntry(job.from, file, job.groupKey, now);
+                break;
+            case 'book': {
+                const entry = bookEntry(job.files.map((f) => results.get(f.parsedPath) ?? null), job.files, now);
+                if (entry) out[job.itemKey] = entry;
+                break;
+            }
+        }
+        return out;
+    }
+
     /** Returns true when the run ended because the system reclaimed a decoder. */
     private async runDecodeTests(native: AnalysisNative, profile: string, foreground: boolean): Promise<boolean> {
         const all = this.plan().decode.filter((f) => {
@@ -336,7 +519,7 @@ export class LibraryAnalysisService {
         let reclaimed = false;
         let batch: PlaybackCheckMap = {};
         try {
-            await this.stage('decode', files, foreground, {}, async (file) => {
+            await this.stage('decode', files, foreground, this.laterCounts('decode'), async (file) => {
                 const lib = this.state();
                 const probe = lib.probes[file.parsedPath];
                 const check = lib.playbackChecks[file.parsedPath];

@@ -579,7 +579,9 @@ Defined across `store/libraryReducer.ts`, `store/settingsReducer.ts`, and
   (`sidecarSubtitleNames` in `libraryUtils.ts`).
 
   `scripts/LibraryAnalysisService.ts` fills them in the background (plan §3.4, M3): probe → check
-  → decode test, one file at a time, re-planned from the stored data on every run
+  → decode test (compatibility on) → loudness (normalisation on; planned per item / season probe
+  set / audiobook by `scripts/loudnessPlan.ts`, M5, skipping files with a known playback error),
+  one file at a time, re-planned from the stored data on every run
   (`planAnalysisWork`), so there is no queue to persist. `wireServices` starts it 30 s after
   launch and pauses it for scans (restarting it 3 s after one ends); the video player pauses it
   while open. It runs only while a part is on in `settingsReducer.libraryAnalysis`

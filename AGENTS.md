@@ -139,6 +139,7 @@ done.
 | Library analysis stored data (probes, playback checks, loudness; prune on rescan) | `src/scripts/libraryAnalysis.ts`, `src/store/libraryReducer.ts`, `docs/library-analysis-plan.md` §9, ARCHITECTURE.md §6 |
 | Library analysis background service, settings, estimate | `src/scripts/LibraryAnalysisService.ts`, `src/components/LibraryAnalysisSection.tsx`, `docs/library-analysis-plan.md` §3.4–3.5 |
 | Playback compatibility issues (ranking, badges, issues list, player fast path) | `src/scripts/playbackIssues.ts`, `src/store/playbackIssueSelectors.ts`, `src/components/ui/IssueBadge.tsx`, `src/components/PlaybackIssuesList.tsx`, `docs/library-analysis-plan.md` §5 |
+| Loudness measurement planning (groups, track choice, sampled windows) | `src/scripts/loudnessPlan.ts`, `src/scripts/LibraryAnalysisService.ts`, `docs/library-analysis-plan.md` §6 |
 
 ## Notes for future edits to this file
 

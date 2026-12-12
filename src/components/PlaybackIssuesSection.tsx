@@ -8,6 +8,8 @@ import type { EditItemType } from '@/hooks/useEditTarget';
 import { ISSUE_SEVERITY, issueMessage } from '@/scripts/playbackIssues';
 import type { IssueCode } from '@/scripts/playbackIssues';
 import { getAudiobookWatchKeys, getShowWatchKeys } from '@/store/libraryReducer';
+import { HIGH_SPREAD_LU } from '@/scripts/loudnessPlan';
+import { selectLibraryAnalysis } from '@/store/settingsReducer';
 import type { RootState } from '@/store/store';
 
 /** The files an edit target stands for (its override key minus the namespace, or the files below it). */
@@ -75,6 +77,45 @@ export function PlaybackIssuesSection({ itemType, itemKey }: { itemType: EditIte
             {lines.entries.length > 0 && !lines.checked && (
                 <ThemedText style={styles.hint}>Some files are still being checked.</ThemedText>
             )}
+        </View>
+    );
+}
+
+/** "−23.4 LUFS" with a real minus sign. */
+const formatLufs = (lufs: number) => `${lufs < 0 ? '−' : ''}${Math.abs(lufs).toFixed(1)} LUFS`;
+
+/**
+ * What loudness measurement found for the item (plan §6.3), for the edit screen while the
+ * normalisation part is on: the value and how it was measured, and a note when the sampled windows
+ * disagreed a lot (the sampled value may be off). A show lists how many episodes are measured.
+ */
+export function LoudnessSection({ itemType, itemKey }: { itemType: EditItemType; itemKey: string }) {
+    const enabled = useSelector((s: RootState) => selectLibraryAnalysis(s).normalisation);
+    const lib = useSelector((s: RootState) => s.libraryReducer);
+    const text = useMemo(() => {
+        if (!enabled) return null;
+        const loudness = lib.loudness;
+        if (itemType === 'show') {
+            const keys = fileKeysFor({ libraryReducer: lib } as RootState, itemType, itemKey).map((k) => `episode:${k}`);
+            if (keys.length === 0) return null;
+            const done = keys.filter((k) => loudness?.[k]).length;
+            return [`${done} of ${keys.length} episodes measured.`];
+        }
+        const entry = loudness?.[itemKey];
+        if (!entry) return ['Not measured yet.'];
+        const how = entry.mode === 'group-inherited'
+            ? 'same as the rest of the season'
+            : `${entry.mode}${entry.files && entry.files.length > 1 ? `, ${entry.files.length} parts` : ''}`;
+        const lines = [`${formatLufs(entry.lufs)} (${how}).`];
+        if (entry.spreadLu > HIGH_SPREAD_LU) lines.push('The loudness varies a lot through this file, so this value may be off.');
+        return lines;
+    }, [enabled, lib, itemType, itemKey]);
+
+    if (!text) return null;
+    return (
+        <View style={styles.section}>
+            <ThemedText type="defaultSemiBold">Loudness</ThemedText>
+            {text.map((line) => <ThemedText key={line} style={styles.line}>{line}</ThemedText>)}
         </View>
     );
 }

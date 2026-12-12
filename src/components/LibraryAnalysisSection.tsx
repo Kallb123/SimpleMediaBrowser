@@ -14,11 +14,12 @@ import { PlaybackIssuesList } from '@/components/PlaybackIssuesList';
 import { useTheme } from '@/hooks/use-theme';
 import { LibraryAnalysisService } from '@/scripts/LibraryAnalysisService';
 import { estimateMs, formatEstimate, listAnalysisFiles, planAnalysisWork, workCounts } from '@/scripts/libraryAnalysis';
+import { estimateLoudnessMeasurements } from '@/scripts/loudnessPlan';
 import type { AnalysisStage } from '@/scripts/libraryAnalysis';
 import { logger } from '@/scripts/Logger';
 import { clearLibraryAnalysis, clearPlaybackChecks } from '@/store/libraryReducer';
 import { selectAnalysisProgress } from '@/store/scanReducer';
-import { selectLibraryAnalysis, selectLibraryAnalysisTimings, setLibraryAnalysis } from '@/store/settingsReducer';
+import { selectLibraryAnalysis, selectLibraryAnalysisTimings, selectVideoAudioLanguage, setLibraryAnalysis } from '@/store/settingsReducer';
 import type { LibraryAnalysisSettings } from '@/store/settingsReducer';
 import type { RootState } from '@/store/store';
 
@@ -27,11 +28,12 @@ const TAG = 'LibraryAnalysisSection';
 export const STAGE_LABELS: Record<AnalysisStage, string> = {
   probe: 'Reading files',
   check: 'Checking playback',
+  loudness: 'Measuring loudness',
   decode: 'Test-playing files',
 };
 
 const COMPAT_DESCRIPTION = "Finds files that won't play in the app on this device, before anyone presses play.";
-const NORMALISE_DESCRIPTION = 'Plays everything at the same loudness. Coming in a later update.';
+const NORMALISE_DESCRIPTION = 'Measures how loud every video and audiobook is, so a later update can play them all at the same volume.';
 
 /** One-line summary for the Settings category list. */
 export function libraryAnalysisSummary(parts: LibraryAnalysisSettings, running: boolean, issueCounts?: string | null): string {
@@ -39,6 +41,12 @@ export function libraryAnalysisSummary(parts: LibraryAnalysisSettings, running: 
   const on = [parts.compatibility && 'Playback check', parts.normalisation && 'Audio levels'].filter(Boolean).join(' · ');
   return [on, running && 'running', parts.compatibility && issueCounts].filter(Boolean).join(' · ');
 }
+
+/** "About 4 min on its own." / "Under a minute on its own." */
+const onItsOwn = (ms: number) => {
+  const t = formatEstimate(ms);
+  return `${t[0].toUpperCase()}${t.slice(1)} on its own.`;
+};
 
 export function LibraryAnalysisSection() {
   const dispatch = useDispatch();
@@ -55,6 +63,8 @@ export function LibraryAnalysisSection() {
   const listenProgress = useSelector((s: RootState) => s.libraryReducer.listenProgress);
   const probes = useSelector((s: RootState) => s.libraryReducer.probes);
   const checks = useSelector((s: RootState) => s.libraryReducer.playbackChecks);
+  const loudness = useSelector((s: RootState) => s.libraryReducer.loudness);
+  const language = useSelector(selectVideoAudioLanguage);
   const [profile, setProfile] = useState<string | null>(service.knownDeviceProfile);
   const [setupOpen, setSetupOpen] = useState(false);
   const [draft, setDraft] = useState<LibraryAnalysisSettings>(parts);
@@ -71,7 +81,22 @@ export function LibraryAnalysisSection() {
     [mediaLibrary, movies, audiobooks, personal, watchProgress, listenProgress],
   );
   const work = useMemo(() => planAnalysisWork(files, probes ?? {}, checks ?? {}, profile), [files, probes, checks, profile]);
-  const leftMs = estimateMs(workCounts(work), timings, profile);
+  const loudnessLeft = useMemo(
+    () => estimateLoudnessMeasurements(
+      { mediaLibrary, movies, audiobooks, personal, watchProgress, listenProgress, probes: probes ?? {}, playbackChecks: checks ?? {}, loudness: loudness ?? {} },
+      profile,
+      language,
+    ),
+    [mediaLibrary, movies, audiobooks, personal, watchProgress, listenProgress, probes, checks, loudness, profile, language],
+  );
+  // Time per part: reading and checking files is shared; decode tests are compatibility's, measuring is normalisation's.
+  const counts = workCounts(work);
+  const sharedMs = estimateMs({ probe: counts.probe, check: counts.check }, timings, profile);
+  const compatMs = estimateMs({ decode: counts.decode }, timings, profile);
+  const normaliseMs = estimateMs({ loudness: loudnessLeft }, timings, profile);
+  const partsMs = (p: LibraryAnalysisSettings) =>
+    p.compatibility || p.normalisation ? sharedMs + (p.compatibility ? compatMs : 0) + (p.normalisation ? normaliseMs : 0) : 0;
+  const leftMs = partsMs(parts);
   const checked = files.length - work.probe.length - work.check.length;
 
   const openSetup = (preset: Partial<LibraryAnalysisSettings> = {}) => {
@@ -83,6 +108,12 @@ export function LibraryAnalysisSection() {
     dispatch(setLibraryAnalysis(next));
     setSetupOpen(false);
     void service.run({ foreground: true });
+  };
+
+  // Another part is already on: switch this one on and let a background run pick up its work.
+  const turnOn = (part: keyof LibraryAnalysisSettings) => {
+    dispatch(setLibraryAnalysis({ [part]: true }));
+    service.schedule(0);
   };
 
   const turnOff = (part: keyof LibraryAnalysisSettings) => {
@@ -144,9 +175,15 @@ export function LibraryAnalysisSection() {
         description={COMPAT_DESCRIPTION}
         value={parts.compatibility}
         disabled={!service.available}
-        onValueChange={(v) => (v ? (enabled ? dispatch(setLibraryAnalysis({ compatibility: true })) : openSetup({ compatibility: true })) : turnOff('compatibility'))}
+        onValueChange={(v) => (v ? (enabled ? turnOn('compatibility') : openSetup({ compatibility: true })) : turnOff('compatibility'))}
       />
-      <SwitchRow label="Normalise audio levels" description={NORMALISE_DESCRIPTION} value={parts.normalisation} disabled onValueChange={() => {}} />
+      <SwitchRow
+        label="Normalise audio levels"
+        description={NORMALISE_DESCRIPTION}
+        value={parts.normalisation}
+        disabled={!service.available}
+        onValueChange={(v) => (v ? (enabled ? turnOn('normalisation') : openSetup({ normalisation: true })) : turnOff('normalisation'))}
+      />
 
       <GroupHeading>Status</GroupHeading>
       <SettingRow label={status}>
@@ -167,7 +204,7 @@ export function LibraryAnalysisSection() {
       />
       <ActionRow
         title="Analyse library now"
-        description={`Works through everything left, including test-playing each file, and keeps the screen on until done${leftMs > 0 ? ` (${formatEstimate(leftMs)})` : ''}. Otherwise analysis runs a little at a time after each scan.`}
+        description={`Works through everything left (test-playing and measuring loudness for the parts that are on), and keeps the screen on until done${leftMs > 0 ? ` (${formatEstimate(leftMs)})` : ''}. Otherwise analysis runs a little at a time after each scan.`}
         disabled={!enabled || progress.running || !service.available}
         onPress={() => void service.run({ foreground: true })}
       />
@@ -193,13 +230,21 @@ export function LibraryAnalysisSection() {
             </ThemedText>
             <SettingRow
               label="Check playback compatibility"
-              description={files.length > 0 ? `${COMPAT_DESCRIPTION} Takes ${formatEstimate(leftMs)} for ${files.length} files on this device.` : COMPAT_DESCRIPTION}
+              description={files.length > 0 ? `${COMPAT_DESCRIPTION} ${onItsOwn(sharedMs + compatMs)}` : COMPAT_DESCRIPTION}
             >
               <Switch value={draft.compatibility} onValueChange={(v) => setDraft((d) => ({ ...d, compatibility: v }))} />
             </SettingRow>
-            <SettingRow label="Normalise audio levels" description={NORMALISE_DESCRIPTION} disabled>
-              <Switch value={false} disabled />
+            <SettingRow
+              label="Normalise audio levels"
+              description={files.length > 0 ? `${NORMALISE_DESCRIPTION} ${onItsOwn(sharedMs + normaliseMs)}` : NORMALISE_DESCRIPTION}
+            >
+              <Switch value={draft.normalisation} onValueChange={(v) => setDraft((d) => ({ ...d, normalisation: v }))} />
             </SettingRow>
+            {files.length > 0 && (draft.compatibility || draft.normalisation) && (
+              <ThemedText style={rowStyles.settingDescription}>
+                {`Together: ${formatEstimate(partsMs(draft))} for ${files.length} files on this device.`}
+              </ThemedText>
+            )}
             <View style={styles.buttons}>
               <TouchableOpacity onPress={() => setSetupOpen(false)} style={styles.button} accessibilityRole="button">
                 <ThemedText>Cancel</ThemedText>

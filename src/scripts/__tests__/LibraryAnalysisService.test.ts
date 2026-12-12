@@ -1,11 +1,13 @@
 import { configureStore } from '@reduxjs/toolkit';
-import type { DecodeTestOptions, DecodeTestResult, ProbeResult, ProbeTrack } from '@modules/zibo-media-analysis';
+import type { DecodeTestOptions, DecodeTestResult, LoudnessOptions, LoudnessResult, ProbeResult, ProbeTrack } from '@modules/zibo-media-analysis';
+import { BACKGROUND_LOUDNESS_BUDGET } from '@/scripts/loudnessPlan';
 import { BACKGROUND_DECODE_BUDGET, LibraryAnalysisService, RECLAIM_RETRY_MS, decodeSummary } from '@/scripts/LibraryAnalysisService';
 import type { AnalysisNative } from '@/scripts/LibraryAnalysisService';
 import { setLibrarySink } from '@/scripts/librarySink';
 import type { LibrarySink } from '@/scripts/librarySink';
 import type { IMediaObject } from '@/scripts/libraryUtils';
-import libraryReducer, { setMovies, setPlaybackChecks } from '@/store/libraryReducer';
+import libraryReducer, { setAudiobooks, setMediaLibrary, setMovies, setPlaybackChecks } from '@/store/libraryReducer';
+import type { IMediaAudiobook, IMediaLibrary } from '@/store/libraryReducer';
 import scanReducer from '@/store/scanReducer';
 import settingsReducer, { setLibraryAnalysis } from '@/store/settingsReducer';
 
@@ -47,6 +49,9 @@ function fakeNative() {
     setProfile(p: string) { profileHash = p; },
     probeImpl: async (uri: string): Promise<ProbeResult> => probeOk(uri),
     decodeImpl: async (_uri: string): Promise<DecodeTestResult> => decodeOk(),
+    loudnessOptions: [] as LoudnessOptions[],
+    lufsFor: (_uri: string): number | null => -23,
+    statFor: (uri: string) => ({ sizeBytes: uri.length, lastModifiedMs: 1 }),
     supportFor: (t: { index: number }) => (t.index === 1 ? 'unsupported-subtype' : 'handled') as 'handled' | 'unsupported-subtype',
     keepScreenOn: [] as boolean[],
     cancelled: 0,
@@ -60,6 +65,16 @@ function fakeNative() {
       return { verdicts: ts.map((t) => ({ index: t.index, support: native.supportFor(t), supported: true })), wallMs: 1 };
     }),
     decodeTest: jest.fn(async (uri: string, opts: DecodeTestOptions) => { calls.push(`decode ${uri}`); decodeOptions.push(opts); return native.decodeImpl(uri); }),
+    fileStat: jest.fn(async (uri: string) => native.statFor(uri)),
+    measureLoudness: jest.fn(async (uri: string, opts: LoudnessOptions): Promise<LoudnessResult> => {
+      calls.push(`loudness ${uri}`);
+      native.loudnessOptions.push(opts);
+      const lufs = native.lufsFor(uri);
+      return {
+        ok: true, integratedLufs: lufs, truePeakDbtp: null, samplePeakDbfs: -3, loudnessRangeLu: 5, spreadLu: 1,
+        analysedSeconds: 180, durationSeconds: 60, mode: opts.windows?.length ? 'sampled' : 'full', meter: 'ebur128', wallMs: 10, realtimeFactor: 8,
+      };
+    }),
     cancel: jest.fn(() => { native.cancelled++; }),
     setKeepScreenOn: jest.fn((on: boolean) => { native.keepScreenOn.push(on); }),
   };
@@ -253,4 +268,113 @@ describe('decodeSummary', () => {
     const slow: DecodeTestResult = { video: { ok: false, inconclusive: true, frames: 2, decodedSeconds: 0.1, wallMs: 9000, realtimeFactor: 0.01 }, wallMs: 9000 };
     expect(decodeSummary(slow, undefined, 0)).toEqual({ videoTrack: 0 });
   });
+});
+
+describe('LibraryAnalysisService loudness (M5)', () => {
+  let store: ReturnType<typeof makeStore>;
+  let native: ReturnType<typeof fakeNative>;
+  let service: LibraryAnalysisService;
+  const lib = () => store.getState().libraryReducer;
+  const episode = (n: number) => ({ ...movie(`show/s1/e${n}`), episodeNumber: n });
+  const season = (count: number): IMediaLibrary => ({
+    Show: {
+      seasons: { s01: { ids: { tvdb: null, imdb: null, tmdb: null }, seasonNumber: 1, episodes: Object.fromEntries(Array.from({ length: count }, (_, i) => [`e${i + 1}`, episode(i + 1)])) } },
+    } as unknown as IMediaLibrary['x'],
+  });
+
+  beforeEach(() => {
+    store = makeStore();
+    setLibrarySink(store as unknown as LibrarySink);
+    native = fakeNative();
+    service = new LibraryAnalysisService(native.api);
+    store.dispatch(setLibraryAnalysis({ normalisation: true }));
+  });
+
+  afterEach(() => {
+    service.stop();
+    setLibrarySink(null);
+  });
+
+  it('measures a film on the track the player picks, without decode tests while compatibility is off', async () => {
+    store.dispatch(setMovies([movie('a')]));
+    await service.run();
+    expect(native.calls).toEqual(['probe content://a.mkv', 'check', 'loudness content://a.mkv']);
+    // 60 s is shorter than the 3-minute sample, so it is measured whole.
+    expect(native.loudnessOptions[0]).toEqual({ audioTrack: 1, windows: [] });
+    expect(lib().loudness['movie:a.mkv']).toMatchObject({ lufs: -23, peakDbfs: -3, mode: 'full', track: 1, files: ['a.mkv'] });
+  });
+
+  it('inherits a uniform season from its probe set, in the same run', async () => {
+    store.dispatch(setMediaLibrary(season(7)));
+    native.lufsFor = (uri) => (uri.includes('e1.') ? -22.5 : uri.includes('e4.') ? -23 : -23.5);
+    await service.run();
+    expect(native.calls.filter((c) => c.startsWith('loudness'))).toEqual([
+      'loudness content://show/s1/e1.mkv', 'loudness content://show/s1/e4.mkv', 'loudness content://show/s1/e7.mkv',
+    ]);
+    expect(lib().loudness['episode:show/s1/e2.mkv']).toMatchObject({ mode: 'group-inherited', lufs: -23, groupKey: 'season:Show:s01' });
+    expect(Object.keys(lib().loudness)).toHaveLength(7);
+  });
+
+  it('measures each episode when the probe set differs too much', async () => {
+    store.dispatch(setMediaLibrary(season(5)));
+    native.lufsFor = (uri) => (uri.includes('e5.') ? -30 : -23);
+    await service.run({ foreground: true });
+    expect(native.calls.filter((c) => c.startsWith('loudness'))).toHaveLength(5);
+    expect(Object.values(lib().loudness).every((e) => e.mode !== 'group-inherited')).toBe(true);
+  });
+
+  it('measures an audiobook as the mean of its first, middle and last parts', async () => {
+    const book = {
+      ids: { itunes: null }, title: 'Book', folderKey: 'bk', path: 'content://bk', poster: '',
+      files: [1, 2, 3, 4, 5].map((n) => ({ filename: `${n}.mp3`, path: `content://bk/${n}.mp3`, parsedPath: `bk/${n}.mp3` })),
+    } as IMediaAudiobook;
+    store.dispatch(setAudiobooks([book]));
+    native.lufsFor = (uri) => (uri.endsWith('1.mp3') ? -18 : -20);
+    await service.run();
+    expect(native.calls.filter((c) => c.startsWith('loudness'))).toEqual(['loudness content://bk/1.mp3', 'loudness content://bk/3.mp3', 'loudness content://bk/5.mp3']);
+    expect(lib().loudness['audiobook:bk']).toMatchObject({ files: ['bk/1.mp3', 'bk/3.mp3', 'bk/5.mp3'] });
+    expect(lib().loudness['audiobook:bk'].lufs).toBeCloseTo(-58 / 3);
+  });
+
+  it('stops after the background budget and finishes in the foreground', async () => {
+    store.dispatch(setMovies(Array.from({ length: BACKGROUND_LOUDNESS_BUDGET + 2 }, (_, i) => movie(`m${i}`))));
+    await service.run();
+    expect(native.calls.filter((c) => c.startsWith('loudness'))).toHaveLength(BACKGROUND_LOUDNESS_BUDGET);
+    native.calls.length = 0;
+    await service.run({ foreground: true });
+    expect(native.calls.filter((c) => c.startsWith('loudness'))).toHaveLength(2);
+  });
+
+  it('does not retry a silent file this session', async () => {
+    store.dispatch(setMovies([movie('quiet')]));
+    native.lufsFor = () => null;
+    await service.run();
+    expect(lib().loudness).toEqual({});
+    native.calls.length = 0;
+    await service.run();
+    expect(native.calls).toEqual([]);
+  });
+
+  it('re-probes a file that changed instead of measuring it', async () => {
+    store.dispatch(setMovies([movie('a')]));
+    native.statFor = () => ({ sizeBytes: 999, lastModifiedMs: 2 });
+    await service.run();
+    expect(native.calls.filter((c) => c.startsWith('loudness'))).toEqual([]);
+    expect(native.calls.filter((c) => c.startsWith('probe'))).toHaveLength(2);
+  });
+
+  it('decode-tests before measuring, and skips measuring a file that failed its test play', async () => {
+    store.dispatch(setLibraryAnalysis({ compatibility: true }));
+    store.dispatch(setMovies([movie('a', 2), movie('broken', 1)]));
+    native.decodeImpl = async (uri) => (uri.includes('broken')
+      ? { ...decodeOk(), video: { ok: false, frames: 0, decodedSeconds: 0, wallMs: 1, realtimeFactor: 0 } }
+      : decodeOk());
+    await service.run();
+    expect(native.calls.filter((c) => !c.startsWith('probe') && c !== 'check')).toEqual([
+      'decode content://a.mkv', 'decode content://broken.mkv', 'loudness content://a.mkv',
+    ]);
+    expect(native.decodeOptions[0]).toEqual({ audioTrack: 1, videoTrack: 0 });
+    expect(Object.keys(lib().loudness)).toEqual(['movie:a.mkv']);
+  });
+
 });
