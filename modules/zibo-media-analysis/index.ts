@@ -1,10 +1,10 @@
 /**
  * zibo-media-analysis: the local Expo module behind library analysis (docs/library-analysis-plan.md).
  *
- * M1 surface: `probe`, `fileStat` (M2), `checkSupport` (stored facts only, no file I/O), `decodeTest`,
- * `deviceProfile` and `cancel` are the production API the analysis service (M3) builds on. The
- * rest (`checkSupportLive`, both loudness meters, `setKeepScreenOn`) is there for the Analysis lab
- * screen (src/app/analysislab.tsx); `measureLoudness` becomes production in M5.
+ * Production API (what `LibraryAnalysisService` uses): `probe`, `fileStat`, `checkSupport` (stored
+ * facts only, no file I/O), `decodeTest`, `deviceProfile`, `cancel`, `setKeepScreenOn` and, since M5,
+ * `measureLoudness` (meter B, sampled). The rest (`checkSupportLive`, the FFmpeg meter) is there for the Analysis lab
+ * screen (src/app/analysislab.tsx).
  *
  * Android only. On any other platform, or a build without the module (Expo Go, web, Jest),
  * `ZiboMediaAnalysis` is null and callers must say the lab is unavailable.

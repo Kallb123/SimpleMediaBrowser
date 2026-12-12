@@ -80,9 +80,13 @@ export interface ILoudnessEntry {
     mode: 'sampled' | 'full' | 'group-inherited';
     /** `kindIndex` of the audio track measured. */
     track: number;
+    /** The measured file's fingerprint; for an audiobook, its measured parts' joined with '|'. */
     fingerprint: string;
     measuredAt: number;
+    /** `season:<show>:<seasonKey>` for an episode measured or inherited as part of its season. */
     groupKey?: string;
+    /** parsedPaths actually measured (none for an inherited entry); their audio needs no separate decode test. */
+    files?: string[];
 }
 
 export type ProbeMap = { [parsedPath: string]: IMediaProbe };
@@ -274,16 +278,17 @@ export function isLoudnessEntry(v: unknown): v is ILoudnessEntry {
 
 // ─── Time estimate (plan §3.4) ───────────────────────────────────────────────
 
-/** The stages the service runs, in order (loudness joins in M5). */
-export type AnalysisStage = 'probe' | 'check' | 'decode';
-export const ANALYSIS_STAGES: readonly AnalysisStage[] = ['probe', 'check', 'decode'];
+/** The stages the service runs, in order. `loudness` counts measurements, not items (§6.4 groups). */
+export type AnalysisStage = 'probe' | 'check' | 'loudness' | 'decode';
+export const ANALYSIS_STAGES: readonly AnalysisStage[] = ['probe', 'check', 'loudness', 'decode'];
 
 /**
  * Per-item cost before this device has measured anything, from the M0 Fire HD runs (MicroSD):
  * probe median ~1 s, a capability check is a few tens of ms, a decode test (~2 s of audio and
- * ~1 s of video, plus opening the file and starting two codecs) a few seconds.
+ * ~1 s of video, plus opening the file and starting two codecs) a few seconds, and a sampled
+ * loudness measurement (3 minutes of audio at ~8× realtime on run 2, meter B) about 25 s.
  */
-export const DEFAULT_STAGE_MS: Readonly<Record<AnalysisStage, number>> = { probe: 1000, check: 50, decode: 4000 };
+export const DEFAULT_STAGE_MS: Readonly<Record<AnalysisStage, number>> = { probe: 1000, check: 50, loudness: 25000, decode: 4000 };
 
 /** How many samples the running average weighs before it becomes a moving average. */
 export const TIMING_WINDOW = 50;
@@ -448,6 +453,6 @@ export function planAnalysisWork(
 }
 
 /** Items per stage still to run for `work`: files still to probe will also need a check. */
-export function workCounts(work: AnalysisWork): Record<AnalysisStage, number> {
+export function workCounts(work: AnalysisWork): Record<Exclude<AnalysisStage, 'loudness'>, number> {
     return { probe: work.probe.length, check: work.probe.length + work.check.length, decode: work.decode.length };
 }

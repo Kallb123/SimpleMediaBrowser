@@ -7,7 +7,7 @@ import { ThemedText } from '@/components/ThemedText';
 import { ThemedTextInput } from '@/components/ThemedTextInput';
 import { ThemedView } from '@/components/ThemedView';
 import { ProviderIdBadges } from '@/components/edit/ProviderIdBadges';
-import { PlaybackIssuesSection } from '@/components/PlaybackIssuesSection';
+import { LoudnessSection, PlaybackIssuesSection } from '@/components/PlaybackIssuesSection';
 import { useEffect, useState } from 'react';
 import { useDispatch } from 'react-redux';
 import { setMediaOverride } from '@/store/libraryReducer';
@@ -161,6 +161,7 @@ export default function EditItemScreen() {
 
         {/* Playback issues found by library analysis (read-only) */}
         <PlaybackIssuesSection itemType={itemType} itemKey={itemKey} />
+        <LoudnessSection itemType={itemType} itemKey={itemKey} />
 
         {/* Title override */}
         <View style={styles.section}>

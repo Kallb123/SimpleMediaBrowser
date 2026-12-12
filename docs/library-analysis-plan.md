@@ -706,6 +706,31 @@ Sampled/full modes, group probing. Validate against desktop `ffmpeg -af ebur128`
 reference set that includes the EBU R128 test tones (±0.3 LU full, ±1 LU sampled). The service gains the measurement stage, and when both parts are on
 it skips the separate audio decode test.
 
+*Status (2026-12-12):* service side built; the exit check (desktop reference, EBU tones) is the
+lab's job on the Fire HD and is still open. Notes:
+
+- Meter B (`measureLoudness`, already in the module since M0) is the production meter. Sampled
+  only, per Kallum's M0 decision: 12 × 15 s windows over 5–95 % (`sampleWindows`, moved from the
+  lab to `src/scripts/loudnessPlan.ts`); a track shorter than the sample is measured whole. No true
+  peak (only boost, M8, needs it).
+- `loudnessPlan.ts` (pure) plans the work: films and Personal videos individually; seasons of
+  four or more episodes by a probe set (first, middle, last), inheriting the mean within 1.5 LU,
+  else episode by episode; audiobooks as the mean of first, middle and last part. Entries are
+  current while the measured file's fingerprint and the player's track still match, so a new
+  remembered audio language re-measures the affected films.
+- Stage order is probe → check → loudness → decode. With normalisation on, the decode test skips
+  the audio half for files whose loudness was measured (`ILoudnessEntry.files`, new), since the
+  meter decoded it. Check runs whenever either part is on (the track choice needs verdicts);
+  decode only with compatibility on.
+- Before measuring, `fileStat` compares the fingerprint (the M2 → M5 deferral): a changed file is
+  re-probed instead and measured on a later run.
+- Background runs make at most 10 measurements (about 25 s each on the Fire HD); "Analyse library
+  now" does the rest. A failed or silent measurement isn't retried until the app restarts.
+- The estimate gains a `loudness` stage (25 s per measurement until measured) and the setup sheet
+  shows each part's time and the total. The **Normalise audio levels** switch is now on offer; it
+  only measures until M6/M7 apply gain. The edit screen shows the measured value, and notes a
+  spread above 4 LU.
+
 ### M6 — Planner *(pure TS)*
 
 `LoudnessPlanner.ts`: `percentileTarget`, `resolveTarget`, `computeGain`, `gainToVolume`,

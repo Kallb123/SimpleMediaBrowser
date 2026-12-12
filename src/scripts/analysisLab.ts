@@ -17,33 +17,12 @@ import type {
     TrackSupport,
 } from '@modules/zibo-media-analysis';
 import { isTrackPlayable, selectedTrack } from '@/scripts/libraryAnalysis';
+import { sampleWindows } from '@/scripts/loudnessPlan';
 import { ISSUE_SEVERITY, MIN_REALTIME_FACTOR, worstSeverity } from '@/scripts/playbackIssues';
 import type { IssueCode, IssueSeverity } from '@/scripts/playbackIssues';
 
-// ─── Sampling windows (plan §6.3) ────────────────────────────────────────────
-
-/**
- * `n` evenly spaced windows of `windowSeconds` between `from`·d and `to`·d; the first starts at
- * from·d and the last ends at to·d. Returns [] ("measure the full track") when the track is shorter
- * than n·windowSeconds or the duration is not a positive finite number.
- *
- * scripts/analysis-reference.mjs re-implements this exactly; keep the two in step.
- */
-export function sampleWindows(durationSeconds: number, n = 12, windowSeconds = 15, from = 0.05, to = 0.95): LoudnessWindow[] {
-    if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return [];
-    if (n < 1 || windowSeconds <= 0) return [];
-    if (durationSeconds < n * windowSeconds) return [];
-    const start = from * durationSeconds;
-    const end = to * durationSeconds;
-    const span = end - start - windowSeconds;
-    if (span < 0) return [];
-    const step = n > 1 ? span / (n - 1) : 0;
-    const windows: LoudnessWindow[] = [];
-    for (let i = 0; i < n; i++) {
-        windows.push({ startSeconds: start + i * step, durationSeconds: windowSeconds });
-    }
-    return windows;
-}
+// Sampling windows (plan §6.3) are shared with the library analysis service (M5).
+export { sampleWindows };
 
 // ─── Probe helpers ───────────────────────────────────────────────────────────
 

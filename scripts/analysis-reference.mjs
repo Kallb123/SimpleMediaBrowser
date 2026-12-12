@@ -41,7 +41,7 @@ function parseArgs(argv) {
     return opts;
 }
 
-/** Same windows as `sampleWindows` in src/scripts/analysisLab.ts (n=12, 15 s, 5 % to 95 %). */
+/** Same windows as `sampleWindows` in src/scripts/loudnessPlan.ts (n=12, 15 s, 5 % to 95 %). */
 function sampleWindows(durationSeconds, n = 12, windowSeconds = 15, from = 0.05, to = 0.95) {
     if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return [];
     if (n < 1 || windowSeconds <= 0) return [];
