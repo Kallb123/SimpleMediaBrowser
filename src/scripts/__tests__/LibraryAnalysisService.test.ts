@@ -363,12 +363,18 @@ describe('LibraryAnalysisService loudness (M5)', () => {
     expect(native.calls.filter((c) => c.startsWith('probe'))).toHaveLength(2);
   });
 
-  it('skips the audio decode test for files whose loudness was measured', async () => {
+  it('decode-tests before measuring, and skips measuring a file that failed its test play', async () => {
     store.dispatch(setLibraryAnalysis({ compatibility: true }));
-    store.dispatch(setMovies([movie('a')]));
+    store.dispatch(setMovies([movie('a', 2), movie('broken', 1)]));
+    native.decodeImpl = async (uri) => (uri.includes('broken')
+      ? { ...decodeOk(), video: { ok: false, frames: 0, decodedSeconds: 0, wallMs: 1, realtimeFactor: 0 } }
+      : decodeOk());
     await service.run();
-    expect(native.calls).toEqual(['probe content://a.mkv', 'check', 'loudness content://a.mkv', 'decode content://a.mkv']);
-    expect(native.decodeOptions[0]).toEqual({ audioTrack: undefined, videoTrack: 0 });
-    expect(lib().playbackChecks['a.mkv'].decodeTest).toEqual({ videoTrack: 0, videoOk: true, videoSpeed: 3 });
+    expect(native.calls.filter((c) => !c.startsWith('probe') && c !== 'check')).toEqual([
+      'decode content://a.mkv', 'decode content://broken.mkv', 'loudness content://a.mkv',
+    ]);
+    expect(native.decodeOptions[0]).toEqual({ audioTrack: 1, videoTrack: 0 });
+    expect(Object.keys(lib().loudness)).toEqual(['movie:a.mkv']);
   });
+
 });

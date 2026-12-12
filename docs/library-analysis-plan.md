@@ -718,10 +718,12 @@ lab's job on the Fire HD and is still open. Notes:
   else episode by episode; audiobooks as the mean of first, middle and last part. Entries are
   current while the measured file's fingerprint and the player's track still match, so a new
   remembered audio language re-measures the affected films.
-- Stage order is probe → check → loudness → decode. With normalisation on, the decode test skips
-  the audio half for files whose loudness was measured (`ILoudnessEntry.files`, new), since the
-  meter decoded it. Check runs whenever either part is on (the track choice needs verdicts);
-  decode only with compatibility on.
+- Stage order is probe → check → decode → loudness (Kallum's review). The plan suggested skipping
+  the audio decode test for measured files instead, but a decode test costs seconds and a
+  measurement ~25 s, so testing first and not measuring files with a known playback error
+  (`knownPlaybackError`: no picture, no sound, failed test play, unsupported file) saves more;
+  those files go to another app, where in-app gain can't apply. Check runs whenever either part is
+  on (the track choice needs verdicts); decode only with compatibility on.
 - Before measuring, `fileStat` compares the fingerprint (the M2 → M5 deferral): a changed file is
   re-probed instead and measured on a later run.
 - Background runs make at most 10 measurements (about 25 s each on the Fire HD); "Analyse library

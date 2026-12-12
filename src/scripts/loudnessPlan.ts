@@ -19,6 +19,7 @@ import type { FormatSupport, LoudnessResult, LoudnessWindow } from '@modules/zib
 import { isTrackPlayable, listAnalysisFiles, selectedTrack, verdictsOf } from '@/scripts/libraryAnalysis';
 import type { AnalysisLibraryState, ILoudnessEntry, IMediaProbe, IPlaybackCheck, LoudnessMap, PlaybackCheckMap, ProbeMap } from '@/scripts/libraryAnalysis';
 import { audioPartFiles } from '@/scripts/libraryUtils';
+import { fileIssues, knownPlaybackError } from '@/scripts/playbackIssues';
 import { preferredTrack } from '@/scripts/VideoPlayback';
 
 /** Sampled mode: this many windows of {@link WINDOW_SECONDS} (3 minutes of audio, whatever the length). */
@@ -136,7 +137,8 @@ export interface LoudnessPlanInput extends AnalysisLibraryState {
 /**
  * The loudness work left, most likely to be played next first (the order of `listAnalysisFiles`).
  * Files need a readable probe and verdicts from this device (`deviceProfile`) to be measured, so
- * the right track is chosen; `skip` holds files whose measurement failed this session.
+ * the right track is chosen, and no known playback error (`knownPlaybackError`); `skip` holds files
+ * whose measurement failed this session.
  */
 export function planLoudnessWork(
     lib: LoudnessPlanInput,
@@ -152,6 +154,9 @@ export function planLoudnessWork(
         const probe = lib.probes[parsedPath];
         const check = lib.playbackChecks[parsedPath];
         if (!probe || probe.error || probe.tracks.length === 0 || !check || check.deviceProfile !== deviceProfile) return null;
+        // A file the player won't play (no picture, no sound, failed a test play) goes to another
+        // app, where an in-app volume can't apply: not worth a measurement.
+        if (knownPlaybackError(fileIssues(probe, check, 0, { deviceProfile, hdrTypes: null, preferredAudioLanguage: language }))) return null;
         const track = loudnessTrack(probe, check, language);
         if (track === undefined) return null;
         return { parsedPath, uri, track, durationSeconds: probe.durationSeconds, fingerprint: probe.fingerprint };
@@ -272,15 +277,6 @@ export function bookEntry(parts: readonly (FileLoudness | null)[], files: readon
     return { ...mean, track: files[0].track, fingerprint: bookFingerprint(files), measuredAt: now, files: files.map((f) => f.parsedPath) };
 }
 
-/** Files a stored entry actually measured (so their audio needs no separate decode test). */
-export function measuredFiles(loudness: LoudnessMap): Set<string> {
-    const out = new Set<string>();
-    for (const entry of Object.values(loudness)) {
-        if (entry.mode === 'group-inherited') continue;
-        for (const f of entry.files ?? []) out.add(f);
-    }
-    return out;
-}
 
 /**
  * Measurements still to make, for the estimate: the planned ones, plus a rough count for items

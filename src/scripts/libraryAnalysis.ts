@@ -85,7 +85,7 @@ export interface ILoudnessEntry {
     measuredAt: number;
     /** `season:<show>:<seasonKey>` for an episode measured or inherited as part of its season. */
     groupKey?: string;
-    /** parsedPaths actually measured (none for an inherited entry); their audio needs no separate decode test. */
+    /** parsedPaths actually measured (none for an inherited entry): an audiobook's chosen parts. */
     files?: string[];
 }
 
@@ -279,8 +279,8 @@ export function isLoudnessEntry(v: unknown): v is ILoudnessEntry {
 // ─── Time estimate (plan §3.4) ───────────────────────────────────────────────
 
 /** The stages the service runs, in order. `loudness` counts measurements, not items (§6.4 groups). */
-export type AnalysisStage = 'probe' | 'check' | 'loudness' | 'decode';
-export const ANALYSIS_STAGES: readonly AnalysisStage[] = ['probe', 'check', 'loudness', 'decode'];
+export type AnalysisStage = 'probe' | 'check' | 'decode' | 'loudness';
+export const ANALYSIS_STAGES: readonly AnalysisStage[] = ['probe', 'check', 'decode', 'loudness'];
 
 /**
  * Per-item cost before this device has measured anything, from the M0 Fire HD runs (MicroSD):

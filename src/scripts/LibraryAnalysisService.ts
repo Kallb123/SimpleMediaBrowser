@@ -4,11 +4,11 @@
  *
  *   1. probe  — headers only (`probe`), stored as device-independent facts (`probes`);
  *   2. check  — Media3's verdict per track from those facts (`checkSupport`, no file I/O);
- *   3. loudness — (normalisation on) sampled loudness of the track the player would pick
- *      (`measureLoudness`), grouped per season / audiobook as `loudnessPlan.ts` plans it (M5);
- *   4. decode — (compatibility on) a short real decode of the tracks the player would pick
- *      (`decodeTest`). The audio half is skipped for files whose loudness was measured, since that
- *      already decoded their audio.
+ *   3. decode — (compatibility on) a short real decode of the tracks the player would pick
+ *      (`decodeTest`);
+ *   4. loudness — (normalisation on) sampled loudness of the track the player would pick
+ *      (`measureLoudness`), grouped per season / audiobook as `loudnessPlan.ts` plans it (M5).
+ *      Files with a known playback error are skipped: the player hands them to another app.
  *
  * Stages run in that order over everything, so the cheap, useful results come first. Work is
  * re-planned from the stored data on every run (`planAnalysisWork`), so there is no separate queue
@@ -34,7 +34,6 @@ import {
     itemEntry,
     jobMeasurements,
     loudnessMeasurements,
-    measuredFiles,
     planLoudnessWork,
     sampleWindows,
 } from '@/scripts/loudnessPlan';
@@ -225,8 +224,10 @@ export class LibraryAnalysisService {
             const parts = librarySink.getState().settingsReducer.libraryAnalysis;
             await this.runProbes(native, foreground);
             await this.runChecks(native, profile, foreground);
-            if (parts?.normalisation) await this.runLoudness(native, foreground);
+            // Decode tests first: they're cheap (seconds) and a file that fails one is skipped by the
+            // loudness stage (~25 s each), since it will be handed to another app anyway.
             if (parts?.compatibility) reclaimed = await this.runDecodeTests(native, profile, foreground);
+            if (parts?.normalisation && !reclaimed) await this.runLoudness(native, foreground);
             logger.log(TAG, `Run finished in ${Math.round((Date.now() - started) / 1000)} s`);
         } catch (e) {
             if (e instanceof StopRun) logger.log(TAG, 'Run stopped');
@@ -275,7 +276,7 @@ export class LibraryAnalysisService {
             decode: parts?.compatibility ? work.decode : 0,
         };
         const later: Partial<Record<AnalysisStage, number>> = {};
-        const order: AnalysisStage[] = ['probe', 'check', 'loudness', 'decode'];
+        const order: AnalysisStage[] = ['probe', 'check', 'decode', 'loudness'];
         for (const stage of order.slice(order.indexOf(from) + 1)) later[stage] = all[stage];
         return later;
     }
@@ -515,22 +516,19 @@ export class LibraryAnalysisService {
             return check?.deviceProfile === profile; // only files checked on this device
         });
         const files = foreground ? all : all.slice(0, BACKGROUND_DECODE_BUDGET);
-        // Loudness measurement already decoded these files' audio (M5): test only their video.
-        const normalising = !!librarySink.getState().settingsReducer.libraryAnalysis?.normalisation;
-        const audioProven = normalising ? measuredFiles(this.state().loudness ?? {}) : new Set<string>();
         let reclaimed = false;
         let batch: PlaybackCheckMap = {};
         try {
-            await this.stage('decode', files, foreground, {}, async (file) => {
+            await this.stage('decode', files, foreground, this.laterCounts('decode'), async (file) => {
                 const lib = this.state();
                 const probe = lib.probes[file.parsedPath];
                 const check = lib.playbackChecks[file.parsedPath];
                 if (!probe || !check) return false;
                 const verdicts = verdictsOf(check);
-                const audioTrack = audioProven.has(file.parsedPath) ? undefined : selectedTrack(probe, verdicts, 'audio');
+                const audioTrack = selectedTrack(probe, verdicts, 'audio');
                 const videoTrack = file.kind === 'video' ? selectedTrack(probe, verdicts, 'video') : undefined;
                 if (audioTrack === undefined && videoTrack === undefined) {
-                    // Nothing left to try: the verdicts already say it won't play, or loudness proved the audio.
+                    // Nothing the player would try: the verdicts already say it won't play.
                     batch[file.parsedPath] = { ...check, decodeTest: {} };
                     return false;
                 }

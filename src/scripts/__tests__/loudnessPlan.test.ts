@@ -9,7 +9,6 @@ import {
   inheritedEntry,
   loudnessMeasurements,
   loudnessTrack,
-  measuredFiles,
   planLoudnessWork,
   probeSetOf,
   sampleWindows,
@@ -82,6 +81,13 @@ describe('planLoudnessWork', () => {
     lib.playbackChecks.stale = check('other');
     const jobs = planLoudnessWork(lib, 'dev', null, new Set(['failed']));
     expect(jobs.map((j) => (j.kind === 'item' ? j.itemKey : j.kind))).toEqual(['movie:a', 'movie:changed']);
+  });
+
+  it('skips files with a known playback error: they go to another app', () => {
+    const lib = input({ movies: [item('nopicture'), item('failed'), item('ok')] }, ['nopicture', 'failed', 'ok']);
+    lib.playbackChecks.nopicture = { ...check(), support: { ...check().support, 0: 'unsupported-subtype' } };
+    lib.playbackChecks.failed = { ...check(), decodeTest: { videoTrack: 0, videoOk: false } };
+    expect(planLoudnessWork(lib, 'dev', null).map((j) => j.kind === 'item' && j.itemKey)).toEqual(['movie:ok']);
   });
 
   it('re-measures when the remembered language picks another track', () => {
@@ -165,13 +171,12 @@ describe('results and entries', () => {
     expect(probeSetOf([1, 2, 3, 4, 5, 6, 7])).toEqual([1, 4, 7]);
   });
 
-  it('builds book and inherited entries, and knows which files were really measured', () => {
+  it('builds book and inherited entries', () => {
     const files = [file('b/1'), file('b/2')];
     const book = bookEntry([{ lufs: -18, peakDbfs: -1, spreadLu: 1, mode: 'sampled' }, { lufs: -20, peakDbfs: -2, spreadLu: 3, mode: 'sampled' }], files, 5)!;
     expect(book).toEqual({ lufs: -19, peakDbfs: -1, spreadLu: 3, mode: 'sampled', track: 0, fingerprint: 'fp-b/1|fp-b/2', measuredAt: 5, files: ['b/1', 'b/2'] });
     expect(bookEntry([null, { lufs: -20, peakDbfs: -2, spreadLu: 3, mode: 'sampled' }], files, 5)).toBeNull();
     const inherited = inheritedEntry({ lufs: -23, peakDbfs: -1, spreadLu: 1, mode: 'sampled' }, file('e2', 1), 'season:S:s01', 5);
     expect(inherited).toEqual({ lufs: -23, peakDbfs: -1, spreadLu: 1, mode: 'group-inherited', track: 1, fingerprint: 'fp-e2', measuredAt: 5, groupKey: 'season:S:s01' });
-    expect([...measuredFiles({ 'audiobook:b': book, 'episode:e2': inherited })]).toEqual(['b/1', 'b/2']);
   });
 });
