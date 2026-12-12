@@ -605,8 +605,19 @@ Defined across `store/libraryReducer.ts`, `store/settingsReducer.ts`, and
   all video and one for audiobooks (`auto` = 10th percentile of the items, floors −26 / −20 LUFS,
   `standard` below 8 items) and a gain ≤ 0 dB per item (`adjusted`, `below-target`,
   `overridden`). `store/loudnessSelectors.ts` memoises the plan (`selectLoudnessPlan`,
-  `selectGainForKey`); the edit screen's Loudness lines show the planned change. The players
-  apply it from M7.
+  `selectGainForKey`); the edit screen's Loudness lines show the planned change, with a volume
+  slider that stores `gainDbOverride` at once (not on Save). The targets come from
+  `settings.loudnessTargets` (`setLoudnessTarget`, `selectNormalisationOptions`; null = `auto` for
+  both), set in Settings → Library analysis → Audio levels beside the summary line
+  (`describeGainPlan`). **Applying it** (M7): `scripts/playbackGain.ts` `playbackGainFor(itemKey,
+  state)` turns the plan into a player `volume` (1 while normalisation is off or the item is
+  unmeasured); it takes the state as a parameter so `AudiobookPlayer` passes
+  `librarySink.getState()`. `AudiobookPlayer.startLoad` sets `volume` on every part load (one
+  shared player) and keeps the gain in `NowPlaying.gain`; the video screen sets it in the
+  `useVideoPlayer` setup and an effect, keyed by `VideoRequest.itemKey`. Both players log the gain
+  per item and can offer a per-playback **Full volume** switch (off by default:
+  `settings.fullVolumeButtonEnabled`, switched under Audio levels; shown only when the item is turned down):
+  `volume` 1 for this video, or this book until another book loads; never stored.
 
 Provider/data-source resolution follows a strict override chain, applied
 consistently in `MetadataService` and the UI: **per-item override →

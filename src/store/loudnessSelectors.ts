@@ -1,18 +1,24 @@
 import { createSelector } from '@reduxjs/toolkit';
-import { DEFAULT_NORMALISATION, gainFor, planLibrary } from '@/scripts/LoudnessPlanner';
+import { gainFor, planLibrary } from '@/scripts/LoudnessPlanner';
 import type { ItemGain, LibraryGainPlan } from '@/scripts/LoudnessPlanner';
-import { selectLoudness, selectMediaOverrides } from '@/store/libraryReducer';
+import { selectNormalisationOptions } from '@/store/settingsReducer';
 import type { RootState } from '@/store/store';
 
+/** What planning reads. Narrower than RootState so `AudiobookPlayer` can pass `librarySink.getState()`. */
+export type LoudnessPlanState = Pick<RootState, 'libraryReducer' | 'settingsReducer'>;
+
 /**
- * The library's loudness targets and per-item gains (plan §7), re-planned whenever a measurement
- * or an override changes. The planner is pure (`scripts/LoudnessPlanner.ts`). Until M7 adds the
- * target settings (§7.2) it plans with the defaults: `auto` targets for both categories.
+ * The library's loudness targets and per-item gains (plan §7), re-planned whenever a measurement,
+ * an override or a target setting changes. The planner is pure (`scripts/LoudnessPlanner.ts`).
  */
 export const selectLoudnessPlan = createSelector(
-    [selectLoudness, selectMediaOverrides],
-    (loudness, overrides): LibraryGainPlan => planLibrary(loudness, overrides ?? {}, DEFAULT_NORMALISATION),
+    [
+        (state: LoudnessPlanState) => state.libraryReducer.loudness,
+        (state: LoudnessPlanState) => state.libraryReducer.mediaOverrides,
+        selectNormalisationOptions,
+    ],
+    (loudness, overrides, options): LibraryGainPlan => planLibrary(loudness ?? {}, overrides ?? {}, options),
 );
 
 /** The planned gain of one item (`unmeasured`, 0 dB, when there is nothing to go on). */
-export const selectGainForKey = (state: RootState, itemKey: string): ItemGain => gainFor(selectLoudnessPlan(state), itemKey);
+export const selectGainForKey = (state: LoudnessPlanState, itemKey: string): ItemGain => gainFor(selectLoudnessPlan(state), itemKey);

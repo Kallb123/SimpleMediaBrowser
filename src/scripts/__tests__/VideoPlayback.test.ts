@@ -48,6 +48,7 @@ describe('resolveVideoRequest', () => {
     expect(resolveVideoRequest(makeLibrary(), 'tree/Heat.mkv', '0')).toEqual({
       path: 'content://tree/Heat.mkv',
       parsedPath: 'tree/Heat.mkv',
+      itemKey: 'movie:tree/Heat.mkv',
       filename: 'Heat.mkv',
       title: 'Heat',
       startAt: 0,
@@ -63,6 +64,7 @@ describe('resolveVideoRequest', () => {
     expect(resolveVideoRequest(makeLibrary(), 'tree/bluey-s02e01.mkv', '12.5')).toEqual({
       path: 'content://tree/bluey-s02e01.mkv',
       parsedPath: 'tree/bluey-s02e01.mkv',
+      itemKey: 'episode:tree/bluey-s02e01.mkv',
       filename: 'bluey-s02e01.mkv',
       title: 'Bluey S02E01 - Dance Mode',
       startAt: 12.5,
@@ -247,6 +249,7 @@ describe('resolveVideoRequest (Personal)', () => {
     expect(resolveVideoRequest({ ...makeLibrary(), personal }, 'Art/Lesson 1.mp4', '30')).toEqual({
       path: 'content://p/Art/Lesson 1.mp4',
       parsedPath: 'Art/Lesson 1.mp4',
+      itemKey: 'personal:Art/Lesson 1.mp4',
       filename: 'Lesson 1.mp4',
       title: 'Watercolour basics',
       startAt: 30,

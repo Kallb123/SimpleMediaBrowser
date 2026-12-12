@@ -11,6 +11,8 @@ export interface VideoRequest {
     path: string;
     /** The file's library key (`watched` / `watchProgress` are keyed by it). */
     parsedPath: string;
+    /** The item's override / loudness key: `movie:`, `episode:` or `personal:` + parsedPath. */
+    itemKey: string;
     filename: string;
     /** Display label of the item, as the browse screen shows it. */
     title: string;
@@ -40,28 +42,29 @@ export function resolveVideoRequest(
     if (!parsedPath) return null;
     const { mediaLibrary, movies, mediaOverrides } = library;
     const start = Number(startAt);
-    const request = (file: IMediaObject, title: string): VideoRequest => ({
+    const request = (file: IMediaObject, title: string, kind: 'movie' | 'episode' | 'personal'): VideoRequest => ({
         path: file.path,
         parsedPath,
+        itemKey: `${kind}:${parsedPath}`,
         filename: file.filename,
         title,
         startAt: Number.isFinite(start) && start > 0 ? start : 0,
     });
 
     const movie = movies.find((m) => m.parsedPath === parsedPath);
-    if (movie) return request(movie, movieDisplayLabel(movie, mediaOverrides));
+    if (movie) return request(movie, movieDisplayLabel(movie, mediaOverrides), 'movie');
 
     for (const [showName, show] of Object.entries(mediaLibrary)) {
         for (const season of Object.values(show.seasons)) {
             for (const ep of Object.values(season.episodes)) {
                 if (ep.parsedPath !== parsedPath) continue;
-                return request(ep, episodeTitle(showName, season, ep, mediaOverrides));
+                return request(ep, episodeTitle(showName, season, ep, mediaOverrides), 'episode');
             }
         }
     }
 
     const personalVideo = library.personal?.find((v) => v.parsedPath === parsedPath);
-    if (personalVideo) return request(personalVideo, personalDisplayTitle(personalVideo, mediaOverrides));
+    if (personalVideo) return request(personalVideo, personalDisplayTitle(personalVideo, mediaOverrides), 'personal');
     return null;
 }
 

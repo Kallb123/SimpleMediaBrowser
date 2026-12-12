@@ -16,6 +16,7 @@ import { VideoProgressTracker } from '@/scripts/VideoProgressTracker';
 import { isWatchedPosition, resumePosition } from '@/scripts/videoProgress';
 import { setEpisodeLastOpened, setPersonalLastOpened } from '@/store/libraryReducer';
 import {
+  selectFullVolumeButtonEnabled,
   selectVideoAutoPlayNext,
   selectVideoExternalAppButtonEnabled,
   selectVideoPlaybackRate,
@@ -35,6 +36,7 @@ import { VideoTrackPicker } from '@/components/VideoTrackPicker';
 import { LibraryAnalysisService } from '@/scripts/LibraryAnalysisService';
 import { issuesForFiles, selectIssuesEnabled } from '@/store/playbackIssueSelectors';
 import { knownErrorPrompt, knownPlaybackError } from '@/scripts/playbackIssues';
+import { describePlaybackGain, isTurnedDown, playbackGainFor } from '@/scripts/playbackGain';
 
 const TAG = 'VideoPlayerScreen';
 
@@ -229,7 +231,7 @@ function useUpNext(player: VideoPlayer, next: NextEpisode | null, mode: videoAut
 }
 
 function VideoPlayback({ request }: { request: VideoRequest }) {
-  const { path, parsedPath, filename, title, startAt } = request;
+  const { path, parsedPath, itemKey, filename, title, startAt } = request;
   const store = useAppStore();
   const dispatch = useAppDispatch();
 
@@ -245,7 +247,12 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
     const state = store.getState();
     const autoPlayNext = selectVideoAutoPlayNext(state);
     const speedControl = selectVideoSpeedControlEnabled(state);
+    // The planned volume (plan §8.1). Play-next remounts the screen, so each video gets its own.
+    const gain = playbackGainFor(itemKey, state);
+    logger.log(TAG, `Volume for ${itemKey}: ${describePlaybackGain(gain)}`);
     return {
+      gain,
+      fullVolumeButton: selectFullVolumeButtonEnabled(state),
       trackPicker: selectVideoTrackPickerEnabled(state),
       externalAppButton: selectVideoExternalAppButtonEnabled(state),
       speedControl,
@@ -277,6 +284,9 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(settings.playbackRate);
+  // The per-playback "full volume" override (plan M7): ignores the planned volume for this video
+  // only, for a noisy room or a car, without turning normalisation off or changing the item.
+  const [fullVolume, setFullVolume] = useState(false);
   const closeScreen = useCloseScreen();
   // Bedtime locking TV (or Personal) must also stop the player from chaining into the next video.
   const { restrictedSections } = useBedtime();
@@ -286,8 +296,19 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
     // One tick a second is plenty for the progress tracker.
     p.timeUpdateEventInterval = 1;
     p.keepScreenOnWhilePlaying = true;
+    p.volume = settings.gain.volume;
   });
   const tracks = useVideoTracks(player, settings.trackPicker);
+
+  // Nothing else in the player sets the volume, so the planned gain owns it (also after "Try anyway" swaps the player).
+  useEffect(() => {
+    player.volume = fullVolume ? 1 : settings.gain.volume;
+  }, [player, fullVolume, settings.gain.volume]);
+
+  const toggleFullVolume = () => {
+    logger.log(TAG, `${fullVolume ? 'Planned volume' : 'Full volume'} for ${itemKey}`);
+    setFullVolume((on) => !on);
+  };
 
   // Replaces this screen with the next episode's: the new route key remounts the screen, so
   // `VideoPlayback` resolves a fresh request, and this tracker's cleanup still saves this one.
@@ -432,6 +453,17 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
         onBack={closeScreen}
         topRight={
           <>
+            {settings.fullVolumeButton && isTurnedDown(settings.gain) && (
+              <TouchableOpacity
+                style={[styles.cornerButton, fullVolume && styles.cornerButtonOn]}
+                onPress={toggleFullVolume}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: fullVolume }}
+                accessibilityLabel="Full volume"
+              >
+                <Ionicons name={fullVolume ? 'volume-high' : 'volume-medium-outline'} size={26} color={fullVolume ? '#000' : '#fff'} />
+              </TouchableOpacity>
+            )}
             {settings.externalAppButton && (
               <TouchableOpacity
                 style={styles.cornerButton}
@@ -524,5 +556,6 @@ const styles = StyleSheet.create({
   button: { minWidth: 220, paddingVertical: 12, paddingHorizontal: 20, borderRadius: 8, backgroundColor: '#333', alignItems: 'center' },
   buttonText: { color: '#fff', fontSize: 16 },
   cornerButton: { minWidth: 64, height: 56, paddingHorizontal: 16, borderRadius: 28, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0, 0, 0, 0.6)' },
+  cornerButtonOn: { backgroundColor: '#fff' },
   cornerButtonText: { color: '#fff', fontSize: 20, fontWeight: '600' },
 });

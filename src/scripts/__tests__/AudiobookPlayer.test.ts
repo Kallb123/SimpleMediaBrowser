@@ -1,6 +1,7 @@
 import { AppState } from 'react-native';
 import { configureStore } from '@reduxjs/toolkit';
 import libraryReducer, {
+  setLoudnessEntries,
   setAudiobooks,
   setListenProgress,
   setMediaOverride,
@@ -9,7 +10,7 @@ import libraryReducer, {
 } from '@/store/libraryReducer';
 import type { IListenProgress, IMediaAudiobook } from '@/store/libraryReducer';
 import scanReducer from '@/store/scanReducer';
-import settingsReducer, { setAudiobookPlaybackRate, setAudiobookRewindSeconds, setLibraryAnalysis, setLibraryAnalysisDevice } from '@/store/settingsReducer';
+import settingsReducer, { setAudiobookPlaybackRate, setAudiobookRewindSeconds, setLibraryAnalysis, setLibraryAnalysisDevice, setLoudnessTarget } from '@/store/settingsReducer';
 import { setLibrarySink } from '@/scripts/librarySink';
 import type { LibrarySink } from '@/scripts/librarySink';
 import { logger } from '@/scripts/Logger';
@@ -30,6 +31,7 @@ class FakePlayer {
   isLoaded = false;
   currentTime = 0;
   duration = 0;
+  volume = 1;
   source: string | null = null;
   private listeners = new Set<StatusListener>();
 
@@ -1286,6 +1288,65 @@ describe('AudiobookPlayer', () => {
         expect(mockPlayer.seekTo).not.toHaveBeenCalled();
         expect(progress()).toMatchObject({ partPath: partPath(1), position: 0 });
       });
+    });
+  });
+
+  // ── Planned volume (plan §8.1, M7) ─────────────────────────────────────────
+
+  describe('planned volume', () => {
+    const loudEntry = (lufs: number) => ({ lufs, peakDbfs: -1, spreadLu: 1, mode: 'sampled' as const, track: 0, fingerprint: 'fp', measuredAt: 1 });
+    const other = () => makeBook({ title: 'Other', folderKey: 'other' });
+
+    beforeEach(() => {
+      // Under 8 audiobooks, so the target is the standard −23 LUFS: a −13 LUFS book is turned down 10 dB.
+      store.dispatch(setLoudnessEntries({ 'audiobook:the-book': loudEntry(-13), 'audiobook:other': loudEntry(-17) }));
+    });
+
+    it('plays at full volume while normalisation is off', async () => {
+      await playAndLoad(600);
+      expect(mockPlayer.volume).toBe(1);
+      expect(service.getSnapshot()?.gain.status).toBe('off');
+    });
+
+    it('turns a loud book down to the target', async () => {
+      store.dispatch(setLibraryAnalysis({ normalisation: true }));
+      await playAndLoad(600);
+      expect(mockPlayer.volume).toBeCloseTo(Math.pow(10, -10 / 20), 5);
+      expect(service.getSnapshot()?.gain).toMatchObject({ status: 'adjusted', gainDb: -10 });
+      expect(logger.log).toHaveBeenCalledWith('AudiobookPlayer', expect.stringContaining('Volume for "The Book": −10.0 dB (adjusted)'));
+    });
+
+    it('follows the target setting and the per-item override', async () => {
+      store.dispatch(setLibraryAnalysis({ normalisation: true }));
+      store.dispatch(setLoudnessTarget({ category: 'audiobook', settings: { mode: 'custom', customLufs: -15 } }));
+      await playAndLoad(600);
+      expect(mockPlayer.volume).toBeCloseTo(Math.pow(10, -2 / 20), 5);
+      store.dispatch(setMediaOverride({ key: 'audiobook:the-book', override: { gainDbOverride: -6 } }));
+      service.nextPart();
+      expect(mockPlayer.volume).toBeCloseTo(Math.pow(10, -6 / 20), 5);
+      expect(service.getSnapshot()?.gain.status).toBe('overridden');
+    });
+
+    it('keeps full volume for the book that is playing, and drops it for the next book', async () => {
+      store.dispatch(setLibraryAnalysis({ normalisation: true }));
+      await playAndLoad(600);
+      service.setFullVolume(true);
+      expect(mockPlayer.volume).toBe(1);
+      expect(service.getSnapshot()?.fullVolume).toBe(true);
+
+      service.nextPart();
+      mockPlayer.finishLoading(600);
+      expect(mockPlayer.volume).toBe(1);
+
+      service.setFullVolume(false);
+      expect(mockPlayer.volume).toBeCloseTo(Math.pow(10, -10 / 20), 5);
+      service.setFullVolume(true);
+
+      store.dispatch(setAudiobooks([book, other()]));
+      await service.play(other());
+      mockPlayer.finishLoading(600);
+      expect(service.getSnapshot()).toMatchObject({ folderKey: 'other', fullVolume: false });
+      expect(mockPlayer.volume).toBeCloseTo(Math.pow(10, -6 / 20), 5);
     });
   });
 });

@@ -7,11 +7,17 @@
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Modal, Pressable, StyleSheet, Switch, TouchableOpacity, View } from 'react-native';
+import Slider from '@react-native-community/slider';
 import { useDispatch, useSelector } from 'react-redux';
 import { ThemedText } from '@/components/ThemedText';
 import { ActionRow, GroupHeading, SettingRow, SwitchRow, rowStyles } from '@/components/SettingsRows';
 import { PlaybackIssuesList } from '@/components/PlaybackIssuesList';
+import { Dropdown } from '@/components/Dropdown';
 import { useTheme } from '@/hooks/use-theme';
+import { useThemeColor } from '@/hooks/useThemeColor';
+import { FLOOR_LUFS, describeGainPlan, formatLufs } from '@/scripts/LoudnessPlanner';
+import type { LoudnessCategory, TargetSettings } from '@/scripts/LoudnessPlanner';
+import { selectLoudnessPlan } from '@/store/loudnessSelectors';
 import { LibraryAnalysisService } from '@/scripts/LibraryAnalysisService';
 import { estimateMs, formatEstimate, listAnalysisFiles, planAnalysisWork, workCounts } from '@/scripts/libraryAnalysis';
 import { estimateLoudnessMeasurements } from '@/scripts/loudnessPlan';
@@ -19,7 +25,7 @@ import type { AnalysisStage } from '@/scripts/libraryAnalysis';
 import { logger } from '@/scripts/Logger';
 import { clearLibraryAnalysis, clearPlaybackChecks } from '@/store/libraryReducer';
 import { selectAnalysisProgress } from '@/store/scanReducer';
-import { selectLibraryAnalysis, selectLibraryAnalysisTimings, selectVideoAudioLanguage, setLibraryAnalysis } from '@/store/settingsReducer';
+import { selectFullVolumeButtonEnabled, selectLibraryAnalysis, selectLibraryAnalysisTimings, selectNormalisationOptions, selectVideoAudioLanguage, setFullVolumeButtonEnabled, setLibraryAnalysis, setLoudnessTarget } from '@/store/settingsReducer';
 import type { LibraryAnalysisSettings } from '@/store/settingsReducer';
 import type { RootState } from '@/store/store';
 
@@ -33,7 +39,7 @@ export const STAGE_LABELS: Record<AnalysisStage, string> = {
 };
 
 const COMPAT_DESCRIPTION = "Finds files that won't play in the app on this device, before anyone presses play.";
-const NORMALISE_DESCRIPTION = 'Measures how loud every video and audiobook is, so a later update can play them all at the same volume.';
+const NORMALISE_DESCRIPTION = 'Measures how loud every video and audiobook is and plays them at the same volume in the app. Most get quieter, so you may want to raise your device volume once.';
 
 /** One-line summary for the Settings category list. */
 export function libraryAnalysisSummary(parts: LibraryAnalysisSettings, running: boolean, issueCounts?: string | null): string {
@@ -195,6 +201,8 @@ export function LibraryAnalysisSection() {
 
       {parts.compatibility && <PlaybackIssuesList />}
 
+      {parts.normalisation && <AudioLevels />}
+
       <GroupHeading>Actions</GroupHeading>
       <ActionRow
         title="Set up library analysis"
@@ -266,7 +274,118 @@ export function LibraryAnalysisSection() {
   );
 }
 
+/** What the target dropdown offers; `standard` is split into its two references. */
+type TargetChoice = 'auto' | 'ebu' | 'atsc' | 'custom';
+
+const TARGET_CHOICES: readonly { id: TargetChoice; label: string }[] = [
+  { id: 'auto', label: 'Automatic' },
+  { id: 'ebu', label: 'Broadcast (−23 LUFS)' },
+  { id: 'atsc', label: 'US broadcast (−24 LUFS)' },
+  { id: 'custom', label: 'Custom' },
+];
+
+const choiceOf = (t: TargetSettings): TargetChoice =>
+  t.mode === 'auto' ? 'auto' : t.mode === 'custom' ? 'custom' : t.standardLufs === -24 ? 'atsc' : 'ebu';
+
+/** The custom target's range (LUFS). */
+const CUSTOM_MIN_LUFS = -31;
+const CUSTOM_MAX_LUFS = -14;
+
+const TARGET_DESCRIPTIONS: Record<LoudnessCategory, string> = {
+  video: 'Films, TV and Personal videos share one level, so switching between them needs no volume change.',
+  audiobook: 'Audiobooks have their own level.',
+};
+
+/**
+ * The normalisation summary (plan §7.3) and how each target is chosen (§7.2). Automatic lines up
+ * about nine in ten items at the level of the quietest tenth; the louder references leave more
+ * items quieter than the target, which play as they are.
+ */
+function AudioLevels() {
+  const dispatch = useDispatch();
+  const theme = useTheme();
+  const tint = useThemeColor({}, 'tint');
+  const options = useSelector(selectNormalisationOptions);
+  const fullVolumeButton = useSelector(selectFullVolumeButtonEnabled);
+  const plan = useSelector(selectLoudnessPlan);
+  const summary = describeGainPlan(plan, options);
+  const [dragLufs, setDragLufs] = useState<{ category: LoudnessCategory; lufs: number } | null>(null);
+
+  const choose = (category: LoudnessCategory, choice: TargetChoice) => {
+    const current = options[category];
+    const settings: Partial<TargetSettings> =
+      choice === 'auto' ? { mode: 'auto' }
+        : choice === 'ebu' ? { mode: 'standard', standardLufs: -23 }
+          : choice === 'atsc' ? { mode: 'standard', standardLufs: -24 }
+            : { mode: 'custom', customLufs: current.customLufs ?? Math.min(CUSTOM_MAX_LUFS, Math.max(CUSTOM_MIN_LUFS, Math.round(plan.targets[category].lufs))) };
+    logger.log(TAG, `Loudness target for ${category}: ${choice}`);
+    dispatch(setLoudnessTarget({ category, settings }));
+  };
+
+  const row = (category: LoudnessCategory, label: string) => {
+    const settings = options[category];
+    const target = plan.targets[category];
+    const custom = settings.mode === 'custom';
+    const customLufs = dragLufs?.category === category ? dragLufs.lufs : settings.customLufs ?? target.lufs;
+    const now = settings.mode === 'auto'
+      ? ` Now ${formatLufs(target.lufs)}${target.source === 'standard' ? ' until enough items are measured' : ''}; never below ${formatLufs(FLOOR_LUFS[category])}.`
+      : '';
+    return (
+      <View key={category}>
+        <SettingRow label={label} description={`${TARGET_DESCRIPTIONS[category]}${now}`}>
+          <Dropdown compact options={TARGET_CHOICES} value={choiceOf(settings)} onChange={(c) => choose(category, c)} accessibilityLabel={label} />
+        </SettingRow>
+        {custom && (
+          <>
+            <ThemedText style={rowStyles.hintText}>{`Custom level: ${formatLufs(customLufs)}`}</ThemedText>
+            <Slider
+              style={styles.slider}
+              minimumValue={CUSTOM_MIN_LUFS}
+              maximumValue={CUSTOM_MAX_LUFS}
+              step={1}
+              value={settings.customLufs ?? Math.round(target.lufs)}
+              minimumTrackTintColor={tint}
+              maximumTrackTintColor={theme.backgroundSelected}
+              thumbTintColor={tint}
+              onValueChange={(lufs) => setDragLufs({ category, lufs })}
+              onSlidingComplete={(lufs) => {
+                setDragLufs(null);
+                logger.log(TAG, `Custom loudness target for ${category}: ${lufs} LUFS`);
+                dispatch(setLoudnessTarget({ category, settings: { mode: 'custom', customLufs: lufs } }));
+              }}
+              accessibilityLabel={`${label}, custom level`}
+            />
+          </>
+        )}
+      </View>
+    );
+  };
+
+  return (
+    <>
+      <GroupHeading>Audio levels</GroupHeading>
+      {summary.map((line) => <ThemedText key={line} style={rowStyles.hintText}>{line}</ThemedText>)}
+      {row('video', 'Video level')}
+      {row('audiobook', 'Audiobook level')}
+      <SwitchRow
+        label="Full volume button"
+        description="Adds a button to the video and audiobook players that plays what's on now at full volume, for a noisy room or a car. It only shows on items that were turned down."
+        value={fullVolumeButton}
+        onValueChange={(v) => {
+          logger.log(TAG, `Full volume button ${v ? 'on' : 'off'}`);
+          dispatch(setFullVolumeButtonEnabled(v));
+        }}
+      />
+      <ThemedText style={rowStyles.hintText}>Each item&apos;s volume can also be set by hand from its edit screen.</ThemedText>
+    </>
+  );
+}
+
 const styles = StyleSheet.create({
+  slider: {
+    width: '100%',
+    height: 40,
+  },
   overlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.5)',

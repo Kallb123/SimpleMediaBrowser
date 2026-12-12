@@ -230,3 +230,37 @@ export function planLibrary(loudness: LoudnessMap, overrides: GainOverrides, opt
 export function gainFor(plan: LibraryGainPlan, itemKey: string): ItemGain {
     return plan.items[itemKey] ?? { gainDb: 0, status: 'unmeasured' };
 }
+
+/** "−23.4 LUFS" with a real minus sign. */
+export const formatLufs = (lufs: number): string => `${lufs < 0 ? '−' : ''}${Math.abs(lufs).toFixed(1)} LUFS`;
+
+/**
+ * The summary after analysis (§7.3), one sentence per target:
+ * "Video: 612 measured, target −25.1 LUFS, 548 levelled, 64 still quieter (up to 4.2 dB)."
+ */
+export function describeGainPlan(plan: LibraryGainPlan, opts: NormalisationOptions = DEFAULT_NORMALISATION): string[] {
+    const line = (label: string, noun: (n: number) => string, s: CategorySummary, mode: TargetMode): string => {
+        if (s.measured === 0) return `${label}: nothing measured yet.`;
+        const t = s.target;
+        const how = t.source === 'auto'
+            ? (t.floored ? ' (the lowest automatic target)' : '')
+            : t.source === 'custom'
+                ? ' (custom)'
+                : mode === 'auto'
+                    ? ` (standard until ${MIN_AUTO_SAMPLE} are measured)`
+                    : ' (standard)';
+        const parts = [`${label}: ${noun(s.measured)}`, `target ${formatLufs(t.lufs)}${how}`];
+        if (s.belowTarget === 0 && s.overridden === 0) {
+            parts.push('all levelled');
+        } else {
+            parts.push(`${s.adjusted} levelled`);
+            if (s.belowTarget > 0) parts.push(`${s.belowTarget} still quieter (up to ${s.maxShortfallDb.toFixed(1)} dB)`);
+            if (s.overridden > 0) parts.push(`${s.overridden} set by hand`);
+        }
+        return `${parts.join(', ')}.`;
+    };
+    return [
+        line('Video', (n) => `${n} measured`, plan.summary.video, opts.video.mode),
+        line('Audiobooks', (n) => `${n} ${n === 1 ? 'book' : 'books'}`, plan.summary.audiobook, opts.audiobook.mode),
+    ];
+}
