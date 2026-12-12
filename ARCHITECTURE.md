@@ -587,7 +587,17 @@ Defined across `store/libraryReducer.ts`, `store/settingsReducer.ts`, and
   while open. It runs only while a part is on in `settingsReducer.libraryAnalysis`
   (`{ compatibility, normalisation }`); per-stage timings per device (`libraryAnalysisTimings`)
   feed the estimate. Settings → Library analysis (`components/LibraryAnalysisSection.tsx`) holds
-  the switches, setup sheet, progress and "Analyse library now" (screen kept on).
+  the switches, setup sheet, progress and "Analyse library now".
+
+  **Screen off** (M8, `settingsReducer.libraryAnalysisScreenOff`, on by default): once a run has
+  work, the service calls the module's `startBackgroundWork`, which starts
+  `AnalysisForegroundService` (native, in `modules/zibo-media-analysis`: a low-importance progress
+  notification with a Stop button, a partial wake lock, `dataSync` / `mediaProcessing` type) and a
+  headless JS task (`BACKGROUND_TASK_KEY`, registered in `wireServices`). React Native pauses JS
+  timers while the activity is paused unless a headless task runs, and the library autosave uses
+  a timer, so the task is held until the run ends (`whileHoldingDevice`). The notification's Stop
+  sends `onBackgroundWorkStop`, which stops the run. With the setting off, or when the system
+  refuses the service, a foreground run keeps the screen on instead (`setKeepScreenOn`).
 
   **Playback issues** (M4) are never stored: `scripts/playbackIssues.ts` (pure) turns a file's
   probe, its check from *this* device (others count as not checked) and an `IssueContext` (device

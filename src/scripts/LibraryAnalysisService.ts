@@ -18,14 +18,19 @@
  *   pauses it. Like FileScanner it talks to the store only through `librarySink`.
  * - A background run decode-tests at most {@link BACKGROUND_DECODE_BUDGET} files and makes at most
  *   {@link BACKGROUND_LOUDNESS_BUDGET} loudness measurements; "Analyse library now" (`foreground`)
- *   does everything and keeps the screen on, because locking it can make the
- *   system take the decoder away (M0).
+ *   does everything.
+ * - Screen off (M8, setting `libraryAnalysisScreenOff`, on by default): once a run has work, it
+ *   holds the device with a foreground service (progress notification with a Stop button, partial
+ *   wake lock, and a headless JS task so timers keep running) until it ends, so it keeps going
+ *   with the screen locked. With the setting off, or if the system refuses the service, a
+ *   foreground run keeps the screen on instead, because locking it can make the system take the
+ *   decoder away (M0).
  * - A decoder taken back by the system (`reclaimed`) ends the run without recording anything for
  *   that file; it is retried {@link RECLAIM_RETRY_MS} later.
  * - Verdicts are tagged with the device profile; a different profile drops the old ones first.
  */
 import { ZiboMediaAnalysis } from '@modules/zibo-media-analysis';
-import type { DecodeTestResult } from '@modules/zibo-media-analysis';
+import type { BackgroundWorkContent, DecodeTestResult } from '@modules/zibo-media-analysis';
 import {
     BACKGROUND_LOUDNESS_BUDGET,
     bookEntry,
@@ -42,8 +47,10 @@ import { librarySink } from '@/scripts/librarySink';
 import { logger } from '@/scripts/Logger';
 import { createThrottledDispatcher } from '@/scripts/throttledDispatch';
 import {
+    ANALYSIS_STAGE_LABELS,
     estimateMs,
     fingerprintOf,
+    formatEstimate,
     listAnalysisFiles,
     planAnalysisWork,
     selectedTrack,
@@ -61,7 +68,8 @@ const TAG = 'LibraryAnalysis';
 /** The native calls the service uses; injectable so tests can run it without the module. */
 export type AnalysisNative = Pick<
     NonNullable<typeof ZiboMediaAnalysis>,
-    'deviceProfile' | 'probe' | 'fileStat' | 'checkSupport' | 'decodeTest' | 'measureLoudness' | 'cancel' | 'setKeepScreenOn'
+    | 'deviceProfile' | 'probe' | 'fileStat' | 'checkSupport' | 'decodeTest' | 'measureLoudness' | 'cancel' | 'setKeepScreenOn'
+    | 'startBackgroundWork' | 'updateBackgroundWork' | 'stopBackgroundWork' | 'addListener'
 >;
 
 /** Decode tests a background run does before stopping (each costs a few seconds of decoding). */
@@ -72,6 +80,9 @@ export const POST_SCAN_DELAY_MS = 3000;
 export const RECLAIM_RETRY_MS = 5 * 60_000;
 /** Results are written to the store in batches of this many items (or at the end of a stage). */
 const FLUSH_EVERY = 20;
+/** The screen-off notification's progress is updated at most this often (and on a stage change). */
+const NOTIFY_EVERY_MS = 2000;
+const NOTIFICATION_TITLE = 'Analysing your library';
 
 export type PauseReason = 'scan' | 'playback';
 
@@ -95,6 +106,13 @@ export class LibraryAnalysisService {
     private readonly pauses = new Set<PauseReason>();
     private timer: ReturnType<typeof setTimeout> | null = null;
     private keepingScreenOn = false;
+    /** This run may hold the device (screen-off setting on); cleared once a hold was refused. */
+    private mayHold = false;
+    /** The device is held (foreground service running) for the current run. */
+    private holding = false;
+    /** Settled when the hold ends; what the headless task waits on. */
+    private holdWaiters: (() => void)[] = [];
+    private lastNotified = { at: 0, stage: null as AnalysisStage | null };
     private profile: string | null = null;
     /** Files whose loudness measurement failed this session; not retried until the app restarts. */
     private readonly loudnessFailed = new Set<string>();
@@ -102,7 +120,12 @@ export class LibraryAnalysisService {
         librarySink.dispatch(setAnalysisProgress(p));
     }, 250);
 
-    constructor(private readonly native: AnalysisNative | null) {}
+    constructor(private readonly native: AnalysisNative | null) {
+        native?.addListener('onBackgroundWorkStop', () => {
+            logger.log(TAG, 'Stopped from the notification');
+            this.stop();
+        });
+    }
 
     /** Whether this build has the native module (Android builds; not Expo Go, web or Jest). */
     get available(): boolean {
@@ -192,6 +215,56 @@ export class LibraryAnalysisService {
         this.setKeepScreenOn(false);
     }
 
+    /**
+     * What the headless task (`BACKGROUND_TASK_KEY`, registered in wireServices) waits on:
+     * resolves when the current hold ends, at once when nothing is held.
+     */
+    whileHoldingDevice(): Promise<void> {
+        if (!this.holding) return Promise.resolve();
+        return new Promise((resolve) => this.holdWaiters.push(resolve));
+    }
+
+    /**
+     * Holds the device for the rest of the run (screen-off setting): called when a stage has work,
+     * so a run with nothing to do never flashes a notification. If the system refuses, a
+     * foreground run falls back to keeping the screen on.
+     */
+    private holdDevice(content: BackgroundWorkContent, foreground: boolean): void {
+        if (!this.native || !this.mayHold || this.holding) return;
+        let started = false;
+        try {
+            started = this.native.startBackgroundWork(content);
+        } catch (e) {
+            logger.warn(TAG, 'startBackgroundWork threw', e);
+        }
+        if (started) {
+            this.holding = true;
+            this.lastNotified = { at: Date.now(), stage: null };
+            logger.log(TAG, 'Holding the device so the run keeps going with the screen off');
+            return;
+        }
+        this.mayHold = false;
+        logger.warn(TAG, `The system refused the analysis service${foreground ? '; keeping the screen on instead' : ''}`);
+        if (foreground) this.setKeepScreenOn(true);
+    }
+
+    private releaseDevice(): void {
+        this.mayHold = false;
+        if (!this.holding) return;
+        this.holding = false;
+        try {
+            this.native?.stopBackgroundWork();
+        } catch (e) {
+            logger.warn(TAG, 'stopBackgroundWork threw', e);
+        }
+        for (const resolve of this.holdWaiters.splice(0)) resolve();
+    }
+
+    /** Notification text for a stage: "Checking playback: 120 of 480 · about 20 min left". */
+    private static notificationText(stage: AnalysisStage, done: number, total: number, remainingMs: number | null): string {
+        return `${ANALYSIS_STAGE_LABELS[stage]}: ${done} of ${total}${remainingMs !== null ? ` · ${formatEstimate(remainingMs)} left` : ''}`;
+    }
+
     private setKeepScreenOn(on: boolean): void {
         if (this.keepingScreenOn === on || !this.native) return;
         this.keepingScreenOn = on;
@@ -213,7 +286,8 @@ export class LibraryAnalysisService {
         this.running = true;
         this.stopRequested = false;
         const foreground = !!options.foreground;
-        if (foreground) this.setKeepScreenOn(true);
+        this.mayHold = librarySink.getState().settingsReducer.libraryAnalysisScreenOff ?? true;
+        if (foreground && !this.mayHold) this.setKeepScreenOn(true);
         const started = Date.now();
         let reclaimed = false;
         try {
@@ -234,6 +308,7 @@ export class LibraryAnalysisService {
             else logger.error(TAG, 'Run failed', e);
         } finally {
             this.running = false;
+            this.releaseDevice();
             if (foreground) this.setKeepScreenOn(false);
             this.progress.cancel();
             librarySink.dispatch(setAnalysisProgress(IDLE_ANALYSIS_PROGRESS));
@@ -290,6 +365,20 @@ export class LibraryAnalysisService {
         const timings = librarySink.getState().settingsReducer.libraryAnalysisTimings;
         const remainingMs = estimateMs({ ...laterCounts, [stage]: total - done }, timings, this.profile);
         this.progress.throttled({ running: true, stage, done, total, remainingMs, foreground });
+        const content = { title: NOTIFICATION_TITLE, text: LibraryAnalysisService.notificationText(stage, done, total, remainingMs), done, total };
+        if (!this.holding) {
+            this.holdDevice(content, foreground);
+            return;
+        }
+        // No timer: a held run reports at least once per item, which is often enough.
+        const now = Date.now();
+        if (stage === this.lastNotified.stage && now - this.lastNotified.at < NOTIFY_EVERY_MS) return;
+        this.lastNotified = { at: now, stage };
+        try {
+            this.native?.updateBackgroundWork(content);
+        } catch (e) {
+            logger.warn(TAG, 'updateBackgroundWork failed', e);
+        }
     }
 
     /** Runs `work` over `files` with progress, batched store writes and timing samples. */
