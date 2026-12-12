@@ -9,6 +9,8 @@ import { ISSUE_SEVERITY, issueMessage } from '@/scripts/playbackIssues';
 import type { IssueCode } from '@/scripts/playbackIssues';
 import { getAudiobookWatchKeys, getShowWatchKeys } from '@/store/libraryReducer';
 import { HIGH_SPREAD_LU } from '@/scripts/loudnessPlan';
+import type { LibraryGainPlan } from '@/scripts/LoudnessPlanner';
+import { selectLoudnessPlan } from '@/store/loudnessSelectors';
 import { selectLibraryAnalysis } from '@/store/settingsReducer';
 import type { RootState } from '@/store/store';
 
@@ -83,15 +85,37 @@ export function PlaybackIssuesSection({ itemType, itemKey }: { itemType: EditIte
 
 /** "−23.4 LUFS" with a real minus sign. */
 const formatLufs = (lufs: number) => `${lufs < 0 ? '−' : ''}${Math.abs(lufs).toFixed(1)} LUFS`;
+const formatDb = (db: number) => `${Math.abs(db).toFixed(1)} dB`;
+
+/** The planner's volume change for an item (plan §7.3), or null when there is nothing planned. */
+function plannedGainLine(plan: LibraryGainPlan, itemKey: string): string | null {
+    const gain = plan.items[itemKey];
+    if (!gain) return null;
+    const target = plan.targets[gain.category];
+    switch (gain.status) {
+        case 'unmeasured':
+            return null;
+        case 'overridden':
+            return gain.gainDb < -0.05 ? `Volume set by hand: ${formatDb(gain.gainDb)} quieter.` : 'Volume set by hand: unchanged.';
+        case 'adjusted':
+            return gain.gainDb < -0.05
+                ? `Planned volume: ${formatDb(gain.gainDb)} quieter, to the target of ${formatLufs(target.lufs)}.`
+                : `Already at the target of ${formatLufs(target.lufs)}.`;
+        case 'below-target':
+            return `Quieter than the target of ${formatLufs(target.lufs)} by ${formatDb(gain.shortfallDb ?? 0)}, so it plays as it is.`;
+    }
+}
 
 /**
  * What loudness measurement found for the item (plan §6.3), for the edit screen while the
  * normalisation part is on: the value and how it was measured, and a note when the sampled windows
- * disagreed a lot (the sampled value may be off). A show lists how many episodes are measured.
+ * disagreed a lot (the sampled value may be off), then the planned volume change (M6). A show lists
+ * how many episodes are measured.
  */
 export function LoudnessSection({ itemType, itemKey }: { itemType: EditItemType; itemKey: string }) {
     const enabled = useSelector((s: RootState) => selectLibraryAnalysis(s).normalisation);
     const lib = useSelector((s: RootState) => s.libraryReducer);
+    const plan = useSelector(selectLoudnessPlan);
     const text = useMemo(() => {
         if (!enabled) return null;
         const loudness = lib.loudness;
@@ -102,14 +126,16 @@ export function LoudnessSection({ itemType, itemKey }: { itemType: EditItemType;
             return [`${done} of ${keys.length} episodes measured.`];
         }
         const entry = loudness?.[itemKey];
-        if (!entry) return ['Not measured yet.'];
+        const planned = plannedGainLine(plan, itemKey);
+        if (!entry) return planned ? ['Not measured yet.', planned] : ['Not measured yet.'];
         const how = entry.mode === 'group-inherited'
             ? 'same as the rest of the season'
             : `${entry.mode}${entry.files && entry.files.length > 1 ? `, ${entry.files.length} parts` : ''}`;
         const lines = [`${formatLufs(entry.lufs)} (${how}).`];
         if (entry.spreadLu > HIGH_SPREAD_LU) lines.push('The loudness varies a lot through this file, so this value may be off.');
+        if (planned) lines.push(planned);
         return lines;
-    }, [enabled, lib, itemType, itemKey]);
+    }, [enabled, lib, plan, itemType, itemKey]);
 
     if (!text) return null;
     return (

@@ -740,6 +740,26 @@ lab's job on the Fire HD and is still open. Notes:
 floor clamp, `maxCutDb`, below-target, overrides, minimum-sample fallback, cohesive vs
 mixed seasons.
 
+*Status (2026-12-12):* built (pure TS, all Jest cases above). Notes:
+
+- `percentileTarget` interpolates between ranks (P0 = quietest, P100 = loudest). Every item counts
+  once towards its target: a film, a Personal video, an episode (measured or inheriting its
+  season's value) or a book. So a long uniform series weighs as many items as it has episodes,
+  which matches "~90 % of items line up".
+- `resolveTarget` reports how the target was chosen (`auto`, or `standard` while fewer than 8
+  items are measured or `custom` has no value) and whether `auto` sat on the floor.
+- `computeGain` also covers an item with an override but no measurement (`overridden`) and one
+  with neither (`unmeasured`, 0 dB). An overridden item's measurement still counts towards the
+  target. `planLibrary` returns the gains, the two targets and per-target counts for the summary
+  line (M7 writes the sentence).
+- `selectProbeSet` and `groupCohesion` moved here from M5's `loudnessPlan.ts`, which now uses
+  them, so the planner and the measuring plan share one definition.
+- `IMediaOverride.gainDbOverride` exists (type only); its slider comes with M7. The target
+  settings (§7.2) also come with M7, so `store/loudnessSelectors.ts` plans with the defaults
+  (`auto` for both).
+- The edit screen's Loudness lines add the planned change ("Planned volume: 4.2 dB quieter, to
+  the target of −24.1 LUFS", or the shortfall for a quieter item). Nothing is applied yet.
+
 ### M7 — Applying gain *(the normalisation deliverable)*
 
 `playbackGain.ts` (+ tests), `AudiobookPlayer.play()` and `videoplayer.tsx` set

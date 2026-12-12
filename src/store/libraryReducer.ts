@@ -37,6 +37,11 @@ export interface IMediaOverride {
    * and global data-source settings.
    */
   metadataSourceOverride?: dataSources;
+  /**
+   * Volume change for this item in dB (≤ 0), instead of the one the loudness planner works out
+   * (`scripts/LoudnessPlanner.ts`, plan §8.3). The slider that sets it comes with M7.
+   */
+  gainDbOverride?: number;
 }
 
 export interface IMediaLibrary {

@@ -19,6 +19,7 @@ import type { FormatSupport, LoudnessResult, LoudnessWindow } from '@modules/zib
 import { isTrackPlayable, listAnalysisFiles, selectedTrack, verdictsOf } from '@/scripts/libraryAnalysis';
 import type { AnalysisLibraryState, ILoudnessEntry, IMediaProbe, IPlaybackCheck, LoudnessMap, PlaybackCheckMap, ProbeMap } from '@/scripts/libraryAnalysis';
 import { audioPartFiles } from '@/scripts/libraryUtils';
+import { groupCohesion, selectProbeSet } from '@/scripts/LoudnessPlanner';
 import { fileIssues, knownPlaybackError } from '@/scripts/playbackIssues';
 import { preferredTrack } from '@/scripts/VideoPlayback';
 
@@ -122,12 +123,6 @@ export function bookFingerprint(files: readonly LoudnessFile[]): string {
     return files.map((f) => f.fingerprint).join('|');
 }
 
-/** First, middle and last of `list` (all of it when three or fewer). */
-export function probeSetOf<T>(list: readonly T[]): T[] {
-    if (list.length <= 3) return [...list];
-    return [list[0], list[Math.floor((list.length - 1) / 2)], list[list.length - 1]];
-}
-
 export interface LoudnessPlanInput extends AnalysisLibraryState {
     probes: ProbeMap;
     playbackChecks: PlaybackCheckMap;
@@ -183,7 +178,7 @@ export function planLoudnessWork(
                 for (const m of missing) add({ kind: 'item', itemKey: m.itemKey, file: m.file }, [m.file]);
                 continue;
             }
-            const probeSet = probeSetOf(members);
+            const probeSet = selectProbeSet(members);
             const probeMissing = probeSet.filter((m) => !currentFor(lib.loudness[m.itemKey], m.file));
             if (probeMissing.length > 0) {
                 add({ kind: 'group', groupKey, probeSet: probeMissing }, probeMissing.map((m) => m.file));
@@ -219,7 +214,7 @@ export function planLoudnessWork(
             .map((p) => fileFor(p.parsedPath, p.path, null))
             .filter((f): f is LoudnessFile => f !== null);
         if (parts.length === 0) continue;
-        const chosen = probeSetOf(parts);
+        const chosen = selectProbeSet(parts);
         const itemKey = `audiobook:${book.folderKey}`;
         const entry = lib.loudness[itemKey];
         if (entry && entry.fingerprint === bookFingerprint(chosen) && entry.track === chosen[0].track) continue;
@@ -237,10 +232,10 @@ export function planLoudnessWork(
 export function groupMean(entries: readonly (FileLoudness | undefined)[], toleranceLu: number): FileLoudness | null {
     if (entries.length === 0 || entries.some((e) => !e)) return null;
     const list = entries as FileLoudness[];
-    const lufs = list.map((e) => e.lufs);
-    if (Math.max(...lufs) - Math.min(...lufs) > toleranceLu) return null;
+    const cohesion = groupCohesion(list.map((e) => e.lufs), toleranceLu);
+    if (!cohesion?.cohesive) return null;
     return {
-        lufs: lufs.reduce((a, b) => a + b, 0) / lufs.length,
+        lufs: cohesion.meanLufs,
         peakDbfs: Math.max(...list.map((e) => e.peakDbfs)),
         spreadLu: Math.max(...list.map((e) => e.spreadLu)),
         mode: list.every((e) => e.mode === 'full') ? 'full' : 'sampled',

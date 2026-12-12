@@ -10,7 +10,6 @@ import {
   loudnessMeasurements,
   loudnessTrack,
   planLoudnessWork,
-  probeSetOf,
   sampleWindows,
 } from '@/scripts/loudnessPlan';
 import type { LoudnessFile, LoudnessPlanInput } from '@/scripts/loudnessPlan';
@@ -168,7 +167,6 @@ describe('results and entries', () => {
     expect(groupMean([a, b], 1.5)).toEqual({ lufs: -23.5, peakDbfs: -1, spreadLu: 2, mode: 'sampled' });
     expect(groupMean([a, { ...b, lufs: -25 }], 1.5)).toBeNull();
     expect(groupMean([a, undefined], 1.5)).toBeNull();
-    expect(probeSetOf([1, 2, 3, 4, 5, 6, 7])).toEqual([1, 4, 7]);
   });
 
   it('builds book and inherited entries', () => {
