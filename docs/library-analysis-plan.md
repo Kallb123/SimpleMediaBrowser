@@ -789,7 +789,9 @@ audiobooks; the level holds through an interruption.
 - **Full volume** (the per-playback override): a corner button on the video player and a pill on
   the audiobook player, shown only when the item is actually turned down. It sets `volume` to 1
   for this video, or for this book until another book is loaded (moving between parts keeps it).
-  Nothing is stored and `gainDbOverride` is untouched.
+  Nothing is stored and `gainDbOverride` is untouched. The button is off by default (Kallum's
+  call): the **Full volume button** switch under Audio levels (`settings.fullVolumeButtonEnabled`,
+  in the JSON settings backup) turns it on for both players.
 - Settings → Library analysis → **Audio levels** (shown while normalisation is on): the summary
   line per target (`describeGainPlan` in `LoudnessPlanner.ts`), then a level per target:
   Automatic, Broadcast (−23 LUFS, EBU R128), US broadcast (−24 LUFS, ATSC A/85) or Custom (slider,

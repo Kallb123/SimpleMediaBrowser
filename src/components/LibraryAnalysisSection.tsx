@@ -25,7 +25,7 @@ import type { AnalysisStage } from '@/scripts/libraryAnalysis';
 import { logger } from '@/scripts/Logger';
 import { clearLibraryAnalysis, clearPlaybackChecks } from '@/store/libraryReducer';
 import { selectAnalysisProgress } from '@/store/scanReducer';
-import { selectLibraryAnalysis, selectLibraryAnalysisTimings, selectNormalisationOptions, selectVideoAudioLanguage, setLibraryAnalysis, setLoudnessTarget } from '@/store/settingsReducer';
+import { selectFullVolumeButtonEnabled, selectLibraryAnalysis, selectLibraryAnalysisTimings, selectNormalisationOptions, selectVideoAudioLanguage, setFullVolumeButtonEnabled, setLibraryAnalysis, setLoudnessTarget } from '@/store/settingsReducer';
 import type { LibraryAnalysisSettings } from '@/store/settingsReducer';
 import type { RootState } from '@/store/store';
 
@@ -306,6 +306,7 @@ function AudioLevels() {
   const theme = useTheme();
   const tint = useThemeColor({}, 'tint');
   const options = useSelector(selectNormalisationOptions);
+  const fullVolumeButton = useSelector(selectFullVolumeButtonEnabled);
   const plan = useSelector(selectLoudnessPlan);
   const summary = describeGainPlan(plan, options);
   const [dragLufs, setDragLufs] = useState<{ category: LoudnessCategory; lufs: number } | null>(null);
@@ -366,9 +367,16 @@ function AudioLevels() {
       {summary.map((line) => <ThemedText key={line} style={rowStyles.hintText}>{line}</ThemedText>)}
       {row('video', 'Video level')}
       {row('audiobook', 'Audiobook level')}
-      <ThemedText style={rowStyles.hintText}>
-        Each item can also be set by hand from its edit screen, and the players have a Full volume button for the item that is playing.
-      </ThemedText>
+      <SwitchRow
+        label="Full volume button"
+        description="Adds a button to the video and audiobook players that plays what's on now at full volume, for a noisy room or a car. It only shows on items that were turned down."
+        value={fullVolumeButton}
+        onValueChange={(v) => {
+          logger.log(TAG, `Full volume button ${v ? 'on' : 'off'}`);
+          dispatch(setFullVolumeButtonEnabled(v));
+        }}
+      />
+      <ThemedText style={rowStyles.hintText}>Each item&apos;s volume can also be set by hand from its edit screen.</ThemedText>
     </>
   );
 }

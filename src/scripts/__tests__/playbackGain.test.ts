@@ -1,6 +1,6 @@
 import { configureStore } from '@reduxjs/toolkit';
 import libraryReducer, { setLoudnessEntries, setMediaOverride } from '@/store/libraryReducer';
-import settingsReducer, { selectNormalisationOptions, setLibraryAnalysis, setLoudnessTarget } from '@/store/settingsReducer';
+import settingsReducer, { selectFullVolumeButtonEnabled, selectNormalisationOptions, setFullVolumeButtonEnabled, setLibraryAnalysis, setLoudnessTarget } from '@/store/settingsReducer';
 import type { ILoudnessEntry } from '@/scripts/libraryAnalysis';
 import { DEFAULT_NORMALISATION } from '@/scripts/LoudnessPlanner';
 import { describePlaybackGain, isTurnedDown, playbackGainFor, playbackVolumeFor } from '@/scripts/playbackGain';
@@ -76,5 +76,15 @@ describe('loudness target settings', () => {
     });
     store.dispatch(setLoudnessTarget({ category: 'audiobook', settings: { mode: 'auto' } }));
     expect(selectNormalisationOptions(store.getState()).audiobook).toEqual({ mode: 'auto', standardLufs: -23, customLufs: -18 });
+  });
+});
+
+describe('full volume button setting', () => {
+  it('is off by default, also for persisted state that predates it', () => {
+    const store = makeStore();
+    expect(selectFullVolumeButtonEnabled(store.getState())).toBe(false);
+    expect(selectFullVolumeButtonEnabled({ settingsReducer: {} } as never)).toBe(false);
+    store.dispatch(setFullVolumeButtonEnabled(true));
+    expect(selectFullVolumeButtonEnabled(store.getState())).toBe(true);
   });
 });

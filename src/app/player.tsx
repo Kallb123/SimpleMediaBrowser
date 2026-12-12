@@ -17,7 +17,7 @@ import { audioPartFiles } from '@/scripts/libraryUtils';
 import { logger } from '@/scripts/Logger';
 import { openMediaInExternalApp } from '@/scripts/openMedia';
 import { isTurnedDown } from '@/scripts/playbackGain';
-import { selectAudiobookPlaybackRate } from '@/store/settingsReducer';
+import { selectAudiobookPlaybackRate, selectFullVolumeButtonEnabled } from '@/store/settingsReducer';
 import { formatClock } from '@/utils/formatClock';
 
 const COVER_MAX_SIZE = 360;
@@ -47,6 +47,7 @@ export default function PlayerScreen() {
   const [dragPosition, setDragPosition] = useState<number | null>(null);
   const [picker, setPicker] = useState<'speed' | 'sleep' | null>(null);
   const playbackRate = useAppSelector(selectAudiobookPlaybackRate);
+  const fullVolumeButton = useAppSelector(selectFullVolumeButtonEnabled);
 
   // Re-render each second while a duration sleep timer is counting down. The screen is in the
   // foreground here, so a JS interval is fine; the service itself enforces the timer.
@@ -259,7 +260,7 @@ export default function PlayerScreen() {
               <Ionicons name={sleepTimer ? 'moon' : 'moon-outline'} size={18} color={sleepTimer ? tint : text} />
               <ThemedText style={[styles.pillText, countingDown && styles.pillTextClock]}>{sleepLabel}</ThemedText>
             </TouchableOpacity>
-            {isTurnedDown(gain) && (
+            {fullVolumeButton && isTurnedDown(gain) && (
               <TouchableOpacity
                 onPress={() => service.setFullVolume(!fullVolume)}
                 style={[styles.pill, { backgroundColor: theme.backgroundElement }]}

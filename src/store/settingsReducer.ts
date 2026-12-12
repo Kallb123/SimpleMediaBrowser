@@ -115,6 +115,8 @@ interface SettingsState {
   libraryAnalysisDevice: LibraryAnalysisDevice | null
   /** How the loudness targets are chosen (plan §7.2); null until changed from the defaults (`auto` for both). */
   loudnessTargets: LoudnessTargets | null
+  /** Show the players' "Full volume" button (escapes normalisation for what is playing). Off by default. */
+  fullVolumeButtonEnabled: boolean
 }
 
 export type LoudnessTargets = Record<LoudnessCategory, TargetSettings>
@@ -170,6 +172,7 @@ const initialState: SettingsState = {
   libraryAnalysisTimings: null,
   libraryAnalysisDevice: null,
   loudnessTargets: null,
+  fullVolumeButtonEnabled: false,
 }
 
 // Stable fallback for persisted state that predates bedtime mode, so selectors don't
@@ -313,6 +316,9 @@ export const settingsSlice = createSlice({
     setLibraryAnalysisDevice: (state, action: PayloadAction<LibraryAnalysisDevice>) => {
       state.libraryAnalysisDevice = action.payload;
     },
+    setFullVolumeButtonEnabled: (state, action: PayloadAction<boolean>) => {
+      state.fullVolumeButtonEnabled = action.payload;
+    },
     /** Changes how one loudness target is chosen; fields left out keep their value. */
     setLoudnessTarget: (state, action: PayloadAction<{ category: LoudnessCategory; settings: Partial<TargetSettings> }>) => {
       const current = state.loudnessTargets ?? { video: DEFAULT_NORMALISATION.video, audiobook: DEFAULT_NORMALISATION.audiobook };
@@ -322,7 +328,7 @@ export const settingsSlice = createSlice({
   },
 })
 
-export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoExternalAppButtonEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout, setLibraryAnalysis, recordLibraryAnalysisTimings, setLibraryAnalysisDevice, setLoudnessTarget } = settingsSlice.actions;
+export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoExternalAppButtonEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout, setLibraryAnalysis, recordLibraryAnalysisTimings, setLibraryAnalysisDevice, setLoudnessTarget, setFullVolumeButtonEnabled } = settingsSlice.actions;
 
 // Other code such as selectors can use the imported `RootState` type
 export const selectMediaSources = (state: RootState) => state.settingsReducer.mediaSources ?? [];
@@ -398,6 +404,7 @@ export const selectLibraryAnalysisEnabled = (state: RootState): boolean => {
 };
 export const selectLibraryAnalysisTimings = (state: RootState): AnalysisTimings | null => state.settingsReducer.libraryAnalysisTimings ?? null;
 export const selectLibraryAnalysisDevice = (state: RootState): LibraryAnalysisDevice | null => state.settingsReducer.libraryAnalysisDevice ?? null;
+export const selectFullVolumeButtonEnabled = (state: Pick<RootState, 'settingsReducer'>): boolean => state.settingsReducer.fullVolumeButtonEnabled ?? false;
 /** The loudness planner's options: the target settings (defaults when never changed) and the 20 dB cut limit. */
 export const selectNormalisationOptions = createSelector(
   [(state: Pick<RootState, 'settingsReducer'>) => state.settingsReducer.loudnessTargets],

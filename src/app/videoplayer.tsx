@@ -16,6 +16,7 @@ import { VideoProgressTracker } from '@/scripts/VideoProgressTracker';
 import { isWatchedPosition, resumePosition } from '@/scripts/videoProgress';
 import { setEpisodeLastOpened, setPersonalLastOpened } from '@/store/libraryReducer';
 import {
+  selectFullVolumeButtonEnabled,
   selectVideoAutoPlayNext,
   selectVideoExternalAppButtonEnabled,
   selectVideoPlaybackRate,
@@ -251,6 +252,7 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
     logger.log(TAG, `Volume for ${itemKey}: ${describePlaybackGain(gain)}`);
     return {
       gain,
+      fullVolumeButton: selectFullVolumeButtonEnabled(state),
       trackPicker: selectVideoTrackPickerEnabled(state),
       externalAppButton: selectVideoExternalAppButtonEnabled(state),
       speedControl,
@@ -451,7 +453,7 @@ function VideoPlayback({ request }: { request: VideoRequest }) {
         onBack={closeScreen}
         topRight={
           <>
-            {isTurnedDown(settings.gain) && (
+            {settings.fullVolumeButton && isTurnedDown(settings.gain) && (
               <TouchableOpacity
                 style={[styles.cornerButton, fullVolume && styles.cornerButtonOn]}
                 onPress={toggleFullVolume}

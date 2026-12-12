@@ -615,7 +615,8 @@ Defined across `store/libraryReducer.ts`, `store/settingsReducer.ts`, and
   `librarySink.getState()`. `AudiobookPlayer.startLoad` sets `volume` on every part load (one
   shared player) and keeps the gain in `NowPlaying.gain`; the video screen sets it in the
   `useVideoPlayer` setup and an effect, keyed by `VideoRequest.itemKey`. Both players log the gain
-  per item and offer a per-playback **Full volume** switch (only when the item is turned down):
+  per item and can offer a per-playback **Full volume** switch (off by default:
+  `settings.fullVolumeButtonEnabled`, switched under Audio levels; shown only when the item is turned down):
   `volume` 1 for this video, or this book until another book loads; never stored.
 
 Provider/data-source resolution follows a strict override chain, applied
