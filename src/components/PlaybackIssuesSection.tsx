@@ -1,15 +1,20 @@
-import { useMemo } from 'react';
-import { StyleSheet, View } from 'react-native';
-import { useSelector } from 'react-redux';
+import { useMemo, useState } from 'react';
+import { StyleSheet, TouchableOpacity, View } from 'react-native';
+import Slider from '@react-native-community/slider';
+import { useDispatch, useSelector } from 'react-redux';
 import { ThemedText } from '@/components/ThemedText';
 import { ISSUE_COLORS } from '@/components/ui/IssueBadge';
 import { issuesForFiles, selectIssuesEnabled } from '@/store/playbackIssueSelectors';
 import type { EditItemType } from '@/hooks/useEditTarget';
 import { ISSUE_SEVERITY, issueMessage } from '@/scripts/playbackIssues';
 import type { IssueCode } from '@/scripts/playbackIssues';
-import { getAudiobookWatchKeys, getShowWatchKeys } from '@/store/libraryReducer';
+import { getAudiobookWatchKeys, getShowWatchKeys, setMediaOverride } from '@/store/libraryReducer';
 import { HIGH_SPREAD_LU } from '@/scripts/loudnessPlan';
+import { MAX_CUT_DB, formatLufs } from '@/scripts/LoudnessPlanner';
 import type { LibraryGainPlan } from '@/scripts/LoudnessPlanner';
+import { logger } from '@/scripts/Logger';
+import { useTheme } from '@/hooks/use-theme';
+import { useThemeColor } from '@/hooks/useThemeColor';
 import { selectLoudnessPlan } from '@/store/loudnessSelectors';
 import { selectLibraryAnalysis } from '@/store/settingsReducer';
 import type { RootState } from '@/store/store';
@@ -83,8 +88,6 @@ export function PlaybackIssuesSection({ itemType, itemKey }: { itemType: EditIte
     );
 }
 
-/** "−23.4 LUFS" with a real minus sign. */
-const formatLufs = (lufs: number) => `${lufs < 0 ? '−' : ''}${Math.abs(lufs).toFixed(1)} LUFS`;
 const formatDb = (db: number) => `${Math.abs(db).toFixed(1)} dB`;
 
 /** The planner's volume change for an item (plan §7.3), or null when there is nothing planned. */
@@ -142,6 +145,65 @@ export function LoudnessSection({ itemType, itemKey }: { itemType: EditItemType;
         <View style={styles.section}>
             <ThemedText type="defaultSemiBold">Loudness</ThemedText>
             {text.map((line) => <ThemedText key={line} style={styles.line}>{line}</ThemedText>)}
+            {itemType !== 'show' && <VolumeOverride itemKey={itemKey} plan={plan} />}
+        </View>
+    );
+}
+
+/** The slider's steps (dB). */
+const VOLUME_STEP_DB = 0.5;
+
+/**
+ * The per-item volume (plan §8.3): a slider from "as it is" down to the planner's largest cut,
+ * stored as `gainDbOverride` on the item's override when released, and a button back to the
+ * planned volume. It takes effect at once (the next time the item plays), not on Save.
+ */
+function VolumeOverride({ itemKey, plan }: { itemKey: string; plan: LibraryGainPlan }) {
+    const dispatch = useDispatch();
+    const theme = useTheme();
+    const tint = useThemeColor({}, 'tint');
+    const stored = useSelector((s: RootState) => s.libraryReducer.mediaOverrides[itemKey]?.gainDbOverride);
+    const planned = plan.items[itemKey];
+    const current = stored ?? planned?.gainDb ?? 0;
+    // While the thumb is held, show its value; the override is stored on release.
+    const [dragDb, setDragDb] = useState<number | null>(null);
+    const shown = dragDb ?? current;
+
+    const save = (db: number) => {
+        const value = Math.min(0, Math.max(-MAX_CUT_DB, Math.round(db / VOLUME_STEP_DB) * VOLUME_STEP_DB));
+        logger.log('EditItem', `Volume for ${itemKey} set by hand to ${value} dB`);
+        dispatch(setMediaOverride({ key: itemKey, override: { gainDbOverride: value } }));
+        setDragDb(null);
+    };
+    const reset = () => {
+        logger.log('EditItem', `Volume for ${itemKey} back to the planned one`);
+        dispatch(setMediaOverride({ key: itemKey, override: { gainDbOverride: undefined } }));
+    };
+
+    return (
+        <View style={styles.volume}>
+            <ThemedText style={styles.line}>
+                {`Volume for this item: ${shown < -0.05 ? `${formatDb(shown)} quieter` : 'as it is'}${stored === undefined && dragDb === null ? ' (planned)' : ''}`}
+            </ThemedText>
+            <Slider
+                style={styles.slider}
+                minimumValue={-MAX_CUT_DB}
+                maximumValue={0}
+                step={VOLUME_STEP_DB}
+                value={current}
+                minimumTrackTintColor={tint}
+                maximumTrackTintColor={theme.backgroundSelected}
+                thumbTintColor={tint}
+                onValueChange={setDragDb}
+                onSlidingComplete={save}
+                accessibilityLabel="Volume for this item"
+            />
+            {stored !== undefined && (
+                <TouchableOpacity onPress={reset} accessibilityRole="button" style={styles.reset}>
+                    <ThemedText style={[styles.line, { color: tint }]}>Use the planned volume</ThemedText>
+                </TouchableOpacity>
+            )}
+            <ThemedText style={styles.hint}>Turns this item down when it plays in the app. Changes apply straight away.</ThemedText>
         </View>
     );
 }
@@ -157,5 +219,17 @@ const styles = StyleSheet.create({
     hint: {
         fontSize: 12,
         opacity: 0.7,
+    },
+    volume: {
+        gap: 4,
+        paddingTop: 8,
+    },
+    slider: {
+        width: '100%',
+        height: 40,
+    },
+    reset: {
+        alignSelf: 'flex-start',
+        paddingVertical: 4,
     },
 });

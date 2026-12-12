@@ -5,6 +5,8 @@ import { librarySink } from '@/scripts/librarySink';
 import { logger } from '@/scripts/Logger';
 import { audioPartFiles } from '@/scripts/libraryUtils';
 import { fileIssues, knownErrorPrompt, knownPlaybackError } from '@/scripts/playbackIssues';
+import { describePlaybackGain, playbackGainFor } from '@/scripts/playbackGain';
+import type { PlaybackGain } from '@/scripts/playbackGain';
 import { resolveStartPoint, rewindOnResume } from '@/scripts/audiobookProgress';
 import { clearListenProgress, markWatched, setAudiobookLastOpened, setFileDurations, setListenProgress } from '@/store/libraryReducer';
 import type { IMediaAudiobook } from '@/store/libraryReducer';
@@ -48,6 +50,13 @@ export interface NowPlaying {
     error: string | null;
     /** Active sleep timer, if any. Survives switching parts and books. */
     sleepTimer: SleepTimer | null;
+    /** The book's planned volume (plan §8.1): full volume unless normalisation turned it down. */
+    gain: PlaybackGain;
+    /**
+     * The listener asked for full volume for this book (plan M7's per-playback override): the
+     * planned volume is ignored until another book is loaded. Never stored.
+     */
+    fullVolume: boolean;
 }
 
 /** A part that has been asked for but is not ready to play yet. */
@@ -197,6 +206,18 @@ export class AudiobookPlayer {
         void this.seekTo(target);
     }
 
+    /**
+     * Plays the loaded book at full volume (`true`) or back at its planned volume (`false`), for
+     * a noisy room or a car without turning normalisation off. Lasts until another book is loaded.
+     */
+    setFullVolume(on: boolean): void {
+        const now = this.snapshot;
+        if (!now || now.fullVolume === on) return;
+        logger.log(TAG, `${on ? 'Full volume' : 'Planned volume'} for "${now.title}"`);
+        this.setSnapshot({ ...now, fullVolume: on });
+        this.applyVolume();
+    }
+
     /** Stores the playback speed (remembered across books and restarts) and applies it to the player. */
     setPlaybackRate(rate: number): void {
         librarySink.dispatch(setAudiobookPlaybackRate(rate));
@@ -274,6 +295,13 @@ export class AudiobookPlayer {
 
         const token = ++this.loadToken;
         const { title, poster } = this.displayFor(audiobook);
+        const previous = this.snapshot;
+        const sameBook = previous?.folderKey === audiobook.folderKey;
+        // Planned per part load, so a measurement or a setting changed since the last part counts.
+        const gain = playbackGainFor(`audiobook:${audiobook.folderKey}`, librarySink.getState());
+        if (!sameBook || previous?.gain.gainDb !== gain.gainDb || previous.gain.status !== gain.status) {
+            logger.log(TAG, `Volume for "${title}": ${describePlaybackGain(gain)}`);
+        }
         this.pending = { token, position, replaced: false, started: false, autoplay };
         this.partDuration = 0;
         this.lastPlaying = false;
@@ -286,7 +314,10 @@ export class AudiobookPlayer {
             poster,
             finished: false,
             error: null,
-            sleepTimer: this.snapshot?.sleepTimer ?? null,
+            sleepTimer: previous?.sleepTimer ?? null,
+            gain,
+            // The full-volume override is for this book only.
+            fullVolume: sameBook && (previous?.fullVolume ?? false),
         });
 
         // Library analysis already knows this part won't play here (plan §5.3): say so at once instead
@@ -311,6 +342,8 @@ export class AudiobookPlayer {
             player.pause();
             player.replace(part.path);
             if (this.pending?.token === token) this.pending.replaced = true;
+            // The one player is shared by every book, so each load sets its own volume.
+            this.applyVolume();
             this.activateLockScreen(player, audiobook, title, poster, partIndex, parts.length);
             logger.log(TAG, `Loading part ${partIndex + 1}/${parts.length} of "${title}" at ${Math.round(position)}s`);
         } catch (e) {
@@ -333,8 +366,9 @@ export class AudiobookPlayer {
             if (position > 0) {
                 player.seekTo(position).catch((e: unknown) => logger.warn(TAG, 'Seek to saved position failed', e));
             }
-            // Applied per part: it is cheap, and not every native player keeps the rate across `replace`.
+            // Applied per part: it is cheap, and not every native player keeps the rate (or volume) across `replace`.
             this.applyPlaybackRate();
+            this.applyVolume();
             // A duration timer that ran out while the part loaded (e.g. at a part boundary) stops here: the
             // first playing event after a load reads as a resume, which would drop the timer instead.
             const timer = this.snapshot?.sleepTimer;
@@ -581,6 +615,19 @@ export class AudiobookPlayer {
         }
     }
 
+    /** Sets the player's volume to the book's planned one, or 1 while the full-volume override is on. */
+    private applyVolume(): void {
+        const player = this.player;
+        const now = this.snapshot;
+        if (!player || !now) return;
+        const volume = now.fullVolume ? 1 : now.gain.volume;
+        try {
+            player.volume = volume;
+        } catch (e) {
+            logger.warn(TAG, `Failed to set the volume to ${volume}`, e);
+        }
+    }
+
     private isPlaying(): boolean {
         return this.lastPlaying || (this.player?.playing ?? false);
     }
@@ -606,6 +653,8 @@ export class AudiobookPlayer {
             && prev.finished === next.finished
             && prev.error === next.error
             && prev.sleepTimer === next.sleepTimer
+            && prev.gain === next.gain
+            && prev.fullVolume === next.fullVolume
         ) return;
         this.snapshot = next;
         // Copy so a listener unsubscribing during notification can't skip another one.

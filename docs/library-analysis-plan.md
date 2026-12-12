@@ -772,6 +772,37 @@ lasts for that playback only and does not touch `gainDbOverride`.
 **Exit:** a loud and a quiet film back to back need no volume change; same for two
 audiobooks; the level holds through an interruption.
 
+*Status (2026-12-12):* built; the exit check needs the Fire HD. Notes:
+
+- `playbackGain.ts`: `playbackGainFor(itemKey, state)` returns `{ volume, gainDb, status }`
+  (`status: 'off'` while normalisation is off), `playbackVolumeFor` just the volume.
+  `store/loudnessSelectors.ts` now takes `Pick<RootState, 'libraryReducer' | 'settingsReducer'>`
+  so `AudiobookPlayer` can pass `librarySink.getState()`.
+- Audiobooks: the gain is worked out on every part load (cheap, and picks up a new measurement or
+  setting at the next part), applied after `replace` and again once the part has loaded. Key
+  `audiobook:<folderKey>`.
+- Video: `VideoRequest` gained `itemKey` (`movie:`, `episode:` or `personal:` + parsedPath). The
+  gain is read once when the screen opens, like the other player settings; play-next remounts the
+  screen, so the next episode gets its own.
+- Logged per item: "Volume for … : −6.2 dB (adjusted), volume 0.49" (or "normalisation off, full
+  volume").
+- **Full volume** (the per-playback override): a corner button on the video player and a pill on
+  the audiobook player, shown only when the item is actually turned down. It sets `volume` to 1
+  for this video, or for this book until another book is loaded (moving between parts keeps it).
+  Nothing is stored and `gainDbOverride` is untouched.
+- Settings → Library analysis → **Audio levels** (shown while normalisation is on): the summary
+  line per target (`describeGainPlan` in `LoudnessPlanner.ts`), then a level per target:
+  Automatic, Broadcast (−23 LUFS, EBU R128), US broadcast (−24 LUFS, ATSC A/85) or Custom (slider,
+  −31 to −14 LUFS). Stored as `settings.loudnessTargets`; the custom value is kept when switching
+  away from Custom.
+- Edit screen: a "Volume for this item" slider (as it is … 20 dB quieter, 0.5 dB steps) stores
+  `gainDbOverride` when released, and "Use the planned volume" clears it. It applies at once,
+  not on Save. Shows have no slider (the override is per item).
+- The normalisation switch's description now says items play at the same volume and that most get
+  quieter, so the device volume may need raising once (§8.2).
+- Not done: the target settings are not in the JSON settings backup (the analysis switches aren't
+  either).
+
 ### M8 — Optional follow-ups
 
 - **Boost for quiet items**, if the below-target list matters: `LoudnessEnhancer` on the

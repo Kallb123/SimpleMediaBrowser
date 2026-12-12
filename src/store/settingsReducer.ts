@@ -3,6 +3,8 @@ import { ALL_BEDTIME_DAYS, DEFAULT_BEDTIME_SLOT } from '@/utils/bedtime'
 import type { RootState } from './store'
 import { recordStageTimings } from '@/scripts/libraryAnalysis'
 import type { AnalysisStage, AnalysisTimings } from '@/scripts/libraryAnalysis'
+import { DEFAULT_NORMALISATION } from '@/scripts/LoudnessPlanner'
+import type { LoudnessCategory, NormalisationOptions, TargetSettings } from '@/scripts/LoudnessPlanner'
 
 /** A bedtime window that repeats on the given weekdays (0 = Sunday … 6 = Saturday, JS getDay order). */
 export interface BedtimeSlot {
@@ -111,7 +113,11 @@ interface SettingsState {
   libraryAnalysisTimings: AnalysisTimings | null
   /** This device's profile hash and display HDR types, as the analysis service last read them (issue checks). */
   libraryAnalysisDevice: LibraryAnalysisDevice | null
+  /** How the loudness targets are chosen (plan §7.2); null until changed from the defaults (`auto` for both). */
+  loudnessTargets: LoudnessTargets | null
 }
+
+export type LoudnessTargets = Record<LoudnessCategory, TargetSettings>
 
 export interface LibraryAnalysisDevice {
   profileHash: string
@@ -163,6 +169,7 @@ const initialState: SettingsState = {
   libraryAnalysis: { compatibility: false, normalisation: false },
   libraryAnalysisTimings: null,
   libraryAnalysisDevice: null,
+  loudnessTargets: null,
 }
 
 // Stable fallback for persisted state that predates bedtime mode, so selectors don't
@@ -306,10 +313,16 @@ export const settingsSlice = createSlice({
     setLibraryAnalysisDevice: (state, action: PayloadAction<LibraryAnalysisDevice>) => {
       state.libraryAnalysisDevice = action.payload;
     },
+    /** Changes how one loudness target is chosen; fields left out keep their value. */
+    setLoudnessTarget: (state, action: PayloadAction<{ category: LoudnessCategory; settings: Partial<TargetSettings> }>) => {
+      const current = state.loudnessTargets ?? { video: DEFAULT_NORMALISATION.video, audiobook: DEFAULT_NORMALISATION.audiobook };
+      const { category, settings } = action.payload;
+      state.loudnessTargets = { ...current, [category]: { ...current[category], ...settings } };
+    },
   },
 })
 
-export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoExternalAppButtonEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout, setLibraryAnalysis, recordLibraryAnalysisTimings, setLibraryAnalysisDevice } = settingsSlice.actions;
+export const { addMediaSource, removeMediaSource, updateMediaSourceMetadata, setPassword, setDataSource, setMediaStructure, setViewOrientation, setViewScale, setTmdbApiKey, setTvdbApiKey, setTvdbPin, setDefaultPage, setEnablePosterFetching, setEnableThumbnailGeneration, setRescanOnStartup, setFetchEpisodeNames, setFetchEpisodeThumbnails, setAppColorScheme, setSortOrder, setBedtimeEnabled, setBedtimeSlots, setBedtimeAllowedTypes, setVideoPlayer, setAudiobookPlayer, setKeyboardHandling, setAudiobookPlaybackRate, setAudiobookRewindSeconds, setVideoSubtitleLanguage, setVideoAudioLanguage, setVideoShowProgressBar, setVideoTrackPickerEnabled, setVideoSpeedControlEnabled, setVideoExternalAppButtonEnabled, setVideoPlaybackRate, setVideoAutoPlayNext, setShowSidebarSort, setPersonalLayout, setLibraryAnalysis, recordLibraryAnalysisTimings, setLibraryAnalysisDevice, setLoudnessTarget } = settingsSlice.actions;
 
 // Other code such as selectors can use the imported `RootState` type
 export const selectMediaSources = (state: RootState) => state.settingsReducer.mediaSources ?? [];
@@ -385,3 +398,8 @@ export const selectLibraryAnalysisEnabled = (state: RootState): boolean => {
 };
 export const selectLibraryAnalysisTimings = (state: RootState): AnalysisTimings | null => state.settingsReducer.libraryAnalysisTimings ?? null;
 export const selectLibraryAnalysisDevice = (state: RootState): LibraryAnalysisDevice | null => state.settingsReducer.libraryAnalysisDevice ?? null;
+/** The loudness planner's options: the target settings (defaults when never changed) and the 20 dB cut limit. */
+export const selectNormalisationOptions = createSelector(
+  [(state: Pick<RootState, 'settingsReducer'>) => state.settingsReducer.loudnessTargets],
+  (targets): NormalisationOptions => (targets ? { ...DEFAULT_NORMALISATION, ...targets } : DEFAULT_NORMALISATION),
+);

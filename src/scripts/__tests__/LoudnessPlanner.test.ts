@@ -1,6 +1,7 @@
 import type { ILoudnessEntry, LoudnessMap } from '@/scripts/libraryAnalysis';
 import {
   DEFAULT_NORMALISATION,
+  describeGainPlan,
   categoryOf,
   computeGain,
   gainFor,
@@ -180,5 +181,33 @@ describe('planLibrary', () => {
     const loudness: LoudnessMap = { 'movie:a': entry(-10) };
     const plan = planLibrary(loudness, {}, { ...DEFAULT_NORMALISATION, video: { mode: 'custom', standardLufs: -23, customLufs: -20 }, maxCutDb: 6 });
     expect(plan.items['movie:a'].gainDb).toBe(-6);
+  });
+});
+
+describe('describeGainPlan', () => {
+  it('says nothing is measured on an empty library', () => {
+    expect(describeGainPlan(planLibrary({}, {}))).toEqual(['Video: nothing measured yet.', 'Audiobooks: nothing measured yet.']);
+  });
+
+  it('writes the summary line for each target', () => {
+    const loudness: LoudnessMap = {};
+    range(-22, 10).forEach((lufs, i) => { loudness[`movie:m${i}`] = entry(lufs); }); // P10 = −21.1
+    loudness['audiobook:a'] = entry(-15);
+    const plan = planLibrary(loudness, { 'movie:m9': { gainDbOverride: -2 } });
+    expect(describeGainPlan(plan)).toEqual([
+      'Video: 10 measured, target −21.1 LUFS, 8 levelled, 1 still quieter (up to 0.9 dB), 1 set by hand.',
+      'Audiobooks: 1 book, target −23.0 LUFS (standard until 8 are measured), all levelled.',
+    ]);
+  });
+
+  it('names a floored, standard or custom target', () => {
+    const loudness: LoudnessMap = {};
+    range(-40, 10).forEach((lufs, i) => { loudness[`movie:m${i}`] = entry(lufs); });
+    expect(describeGainPlan(planLibrary(loudness, {}))[0]).toContain('target −26.0 LUFS (the lowest automatic target)');
+    const opts = { ...DEFAULT_NORMALISATION, video: { mode: 'standard', standardLufs: -24 } as TargetSettings, audiobook: { mode: 'custom', customLufs: -18, standardLufs: -23 } as TargetSettings };
+    loudness['audiobook:a'] = entry(-15);
+    const lines = describeGainPlan(planLibrary(loudness, {}, opts), opts);
+    expect(lines[0]).toContain('target −24.0 LUFS (standard)');
+    expect(lines[1]).toBe('Audiobooks: 1 book, target −18.0 LUFS (custom), all levelled.');
   });
 });

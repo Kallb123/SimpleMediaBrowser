@@ -16,6 +16,7 @@ import { AudiobookPlayer, PLAYBACK_RATES, SKIP_INTERVAL_SECONDS, SLEEP_TIMER_MIN
 import { audioPartFiles } from '@/scripts/libraryUtils';
 import { logger } from '@/scripts/Logger';
 import { openMediaInExternalApp } from '@/scripts/openMedia';
+import { isTurnedDown } from '@/scripts/playbackGain';
 import { selectAudiobookPlaybackRate } from '@/store/settingsReducer';
 import { formatClock } from '@/utils/formatClock';
 
@@ -67,7 +68,7 @@ export default function PlayerScreen() {
     );
   }
 
-  const { audiobook, partIndex, title, poster, finished, error } = nowPlaying;
+  const { audiobook, partIndex, title, poster, finished, error, gain, fullVolume } = nowPlaying;
   const partFiles = audioPartFiles(audiobook.files);
   const partCount = partFiles.length;
   const isLastPart = partIndex + 1 >= partCount;
@@ -258,6 +259,18 @@ export default function PlayerScreen() {
               <Ionicons name={sleepTimer ? 'moon' : 'moon-outline'} size={18} color={sleepTimer ? tint : text} />
               <ThemedText style={[styles.pillText, countingDown && styles.pillTextClock]}>{sleepLabel}</ThemedText>
             </TouchableOpacity>
+            {isTurnedDown(gain) && (
+              <TouchableOpacity
+                onPress={() => service.setFullVolume(!fullVolume)}
+                style={[styles.pill, { backgroundColor: theme.backgroundElement }]}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: fullVolume }}
+                accessibilityLabel="Full volume"
+              >
+                <Ionicons name={fullVolume ? 'volume-high' : 'volume-medium-outline'} size={18} color={fullVolume ? tint : text} />
+                <ThemedText style={styles.pillText}>Full volume</ThemedText>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
       </ScrollView>
@@ -347,6 +360,7 @@ const styles = StyleSheet.create({
   },
   secondaryButtons: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 16,
