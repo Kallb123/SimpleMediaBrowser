@@ -600,6 +600,14 @@ Defined across `store/libraryReducer.ts`, `store/settingsReducer.ts`, and
   the items (`PlaybackIssuesList`), and the edit screen shows the item's lines
   (`PlaybackIssuesSection`).
 
+  **Loudness gains** (M6) are never stored either: `scripts/LoudnessPlanner.ts` (pure, type
+  imports only) turns `loudness` plus `mediaOverrides[key].gainDbOverride` into one target for
+  all video and one for audiobooks (`auto` = 10th percentile of the items, floors −26 / −20 LUFS,
+  `standard` below 8 items) and a gain ≤ 0 dB per item (`adjusted`, `below-target`,
+  `overridden`). `store/loudnessSelectors.ts` memoises the plan (`selectLoudnessPlan`,
+  `selectGainForKey`); the edit screen's Loudness lines show the planned change. The players
+  apply it from M7.
+
 Provider/data-source resolution follows a strict override chain, applied
 consistently in `MetadataService` and the UI: **per-item override →
 per-source-folder `metadataSource` → global `settings.dataSource`.**

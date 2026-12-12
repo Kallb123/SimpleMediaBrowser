@@ -140,6 +140,7 @@ done.
 | Library analysis background service, settings, estimate | `src/scripts/LibraryAnalysisService.ts`, `src/components/LibraryAnalysisSection.tsx`, `docs/library-analysis-plan.md` §3.4–3.5 |
 | Playback compatibility issues (ranking, badges, issues list, player fast path) | `src/scripts/playbackIssues.ts`, `src/store/playbackIssueSelectors.ts`, `src/components/ui/IssueBadge.tsx`, `src/components/PlaybackIssuesList.tsx`, `docs/library-analysis-plan.md` §5 |
 | Loudness measurement planning (groups, track choice, sampled windows) | `src/scripts/loudnessPlan.ts`, `src/scripts/LibraryAnalysisService.ts`, `docs/library-analysis-plan.md` §6 |
+| Loudness targets and per-item gain (planner) | `src/scripts/LoudnessPlanner.ts`, `src/store/loudnessSelectors.ts`, `docs/library-analysis-plan.md` §7 |
 
 ## Notes for future edits to this file
 
