@@ -6,7 +6,7 @@
  * Unlike most of Settings these take effect at once, not on Save: they start or stop work.
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Modal, Pressable, StyleSheet, Switch, TouchableOpacity, View } from 'react-native';
+import { Alert, Button, Modal, PermissionsAndroid, Platform, Pressable, StyleSheet, Switch, TouchableOpacity, View } from 'react-native';
 import Slider from '@react-native-community/slider';
 import { useDispatch, useSelector } from 'react-redux';
 import { ThemedText } from '@/components/ThemedText';
@@ -19,24 +19,16 @@ import { FLOOR_LUFS, describeGainPlan, formatLufs } from '@/scripts/LoudnessPlan
 import type { LoudnessCategory, TargetSettings } from '@/scripts/LoudnessPlanner';
 import { selectLoudnessPlan } from '@/store/loudnessSelectors';
 import { LibraryAnalysisService } from '@/scripts/LibraryAnalysisService';
-import { estimateMs, formatEstimate, listAnalysisFiles, planAnalysisWork, workCounts } from '@/scripts/libraryAnalysis';
+import { ANALYSIS_STAGE_LABELS, estimateMs, formatEstimate, listAnalysisFiles, planAnalysisWork, workCounts } from '@/scripts/libraryAnalysis';
 import { estimateLoudnessMeasurements } from '@/scripts/loudnessPlan';
-import type { AnalysisStage } from '@/scripts/libraryAnalysis';
 import { logger } from '@/scripts/Logger';
 import { clearLibraryAnalysis, clearPlaybackChecks } from '@/store/libraryReducer';
 import { selectAnalysisProgress } from '@/store/scanReducer';
-import { selectFullVolumeButtonEnabled, selectLibraryAnalysis, selectLibraryAnalysisTimings, selectNormalisationOptions, selectVideoAudioLanguage, setFullVolumeButtonEnabled, setLibraryAnalysis, setLoudnessTarget } from '@/store/settingsReducer';
+import { selectFullVolumeButtonEnabled, selectLibraryAnalysis, selectLibraryAnalysisScreenOff, selectLibraryAnalysisTimings, selectNormalisationOptions, selectVideoAudioLanguage, setFullVolumeButtonEnabled, setLibraryAnalysis, setLibraryAnalysisScreenOff, setLoudnessTarget } from '@/store/settingsReducer';
 import type { LibraryAnalysisSettings } from '@/store/settingsReducer';
 import type { RootState } from '@/store/store';
 
 const TAG = 'LibraryAnalysisSection';
-
-export const STAGE_LABELS: Record<AnalysisStage, string> = {
-  probe: 'Reading files',
-  check: 'Checking playback',
-  loudness: 'Measuring loudness',
-  decode: 'Test-playing files',
-};
 
 const COMPAT_DESCRIPTION = "Finds files that won't play in the app on this device, before anyone presses play.";
 const NORMALISE_DESCRIPTION = 'Measures how loud every video and audiobook is and plays them at the same volume in the app. Most get quieter, so you may want to raise your device volume once.';
@@ -46,6 +38,24 @@ export function libraryAnalysisSummary(parts: LibraryAnalysisSettings, running: 
   if (!parts.compatibility && !parts.normalisation) return 'Off';
   const on = [parts.compatibility && 'Playback check', parts.normalisation && 'Audio levels'].filter(Boolean).join(' · ');
   return [on, running && 'running', parts.compatibility && issueCounts].filter(Boolean).join(' · ');
+}
+
+const SCREEN_OFF_DESCRIPTION = 'Analysis carries on when the screen locks, with its progress and a Stop button in a notification. When this is off, "Analyse library now" keeps the screen on instead.';
+
+/**
+ * Android 13+ hides the screen-off notification until the app may post notifications. The run
+ * goes on either way, so a refusal only means no progress in the notification shade.
+ */
+async function askNotificationPermission(): Promise<void> {
+  if (Platform.OS !== 'android' || Platform.Version < 33) return;
+  try {
+    const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
+    if (await PermissionsAndroid.check(permission)) return;
+    const result = await PermissionsAndroid.request(permission);
+    logger.log(TAG, `Notification permission: ${result}`);
+  } catch (e) {
+    logger.warn(TAG, 'Notification permission request failed', e);
+  }
 }
 
 /** "About 4 min on its own." / "Under a minute on its own." */
@@ -61,6 +71,7 @@ export function LibraryAnalysisSection() {
   const parts = useSelector(selectLibraryAnalysis);
   const progress = useSelector(selectAnalysisProgress);
   const timings = useSelector(selectLibraryAnalysisTimings);
+  const screenOff = useSelector(selectLibraryAnalysisScreenOff);
   const mediaLibrary = useSelector((s: RootState) => s.libraryReducer.mediaLibrary);
   const movies = useSelector((s: RootState) => s.libraryReducer.movies);
   const audiobooks = useSelector((s: RootState) => s.libraryReducer.audiobooks);
@@ -110,10 +121,16 @@ export function LibraryAnalysisSection() {
     setSetupOpen(true);
   };
 
+  /** "Analyse library now": everything left, held with the screen off or with the screen kept on. */
+  const analyseNow = async () => {
+    if (screenOff) await askNotificationPermission();
+    void service.run({ foreground: true });
+  };
+
   const start = (next: LibraryAnalysisSettings) => {
     dispatch(setLibraryAnalysis(next));
     setSetupOpen(false);
-    void service.run({ foreground: true });
+    void analyseNow();
   };
 
   // Another part is already on: switch this one on and let a background run pick up its work.
@@ -164,7 +181,7 @@ export function LibraryAnalysisSection() {
   };
 
   const status = progress.running && progress.stage
-    ? `${STAGE_LABELS[progress.stage]}: ${progress.done} of ${progress.total}${progress.remainingMs !== null ? ` · ${formatEstimate(progress.remainingMs)} left` : ''}`
+    ? `${ANALYSIS_STAGE_LABELS[progress.stage]}: ${progress.done} of ${progress.total}${progress.remainingMs !== null ? ` · ${formatEstimate(progress.remainingMs)} left` : ''}`
     : files.length === 0
       ? 'No files in the library yet.'
       : `${checked} of ${files.length} files checked${leftMs > 0 ? ` · ${formatEstimate(leftMs)} of work left` : ''}`;
@@ -195,9 +212,23 @@ export function LibraryAnalysisSection() {
       <SettingRow label={status}>
         {progress.running ? <Button title="Stop" onPress={() => service.stop()} /> : null}
       </SettingRow>
-      {progress.running && progress.foreground && (
+      {progress.running && progress.foreground && !screenOff && (
         <ThemedText style={rowStyles.hintText}>The screen stays on until this finishes. Locking it can interrupt the check.</ThemedText>
       )}
+      {progress.running && screenOff && (
+        <ThemedText style={rowStyles.hintText}>You can lock the screen: analysis keeps going, with its progress in a notification.</ThemedText>
+      )}
+      <SwitchRow
+        label="Keep going with the screen off"
+        description={SCREEN_OFF_DESCRIPTION}
+        value={screenOff}
+        disabled={!service.available}
+        onValueChange={(v) => {
+          logger.log(TAG, `Screen-off analysis ${v ? 'on' : 'off'}`);
+          dispatch(setLibraryAnalysisScreenOff(v));
+          if (v) void askNotificationPermission();
+        }}
+      />
 
       {parts.compatibility && <PlaybackIssuesList />}
 
@@ -212,9 +243,9 @@ export function LibraryAnalysisSection() {
       />
       <ActionRow
         title="Analyse library now"
-        description={`Works through everything left (test-playing and measuring loudness for the parts that are on), and keeps the screen on until done${leftMs > 0 ? ` (${formatEstimate(leftMs)})` : ''}. Otherwise analysis runs a little at a time after each scan.`}
+        description={`Works through everything left (test-playing and measuring loudness for the parts that are on)${screenOff ? ', even with the screen locked' : ', and keeps the screen on until done'}${leftMs > 0 ? ` (${formatEstimate(leftMs)})` : ''}. Otherwise analysis runs a little at a time after each scan.`}
         disabled={!enabled || progress.running || !service.available}
-        onPress={() => void service.run({ foreground: true })}
+        onPress={() => void analyseNow()}
       />
       <ActionRow
         title="Re-check everything"

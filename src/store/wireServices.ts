@@ -1,3 +1,5 @@
+import { AppRegistry } from 'react-native';
+import { BACKGROUND_TASK_KEY } from '@modules/zibo-media-analysis';
 import { store } from '@/store/store';
 import { setLibrarySink } from '@/scripts/librarySink';
 import { LibraryAnalysisService } from '@/scripts/LibraryAnalysisService';
@@ -17,6 +19,11 @@ store.subscribe(() => {
   wasScanning = scanning;
   LibraryAnalysisService.getInstance().onScanningChanged(scanning);
 });
+
+// While a run holds the device with the screen off, the native side starts this headless task so
+// React Native keeps JS timers (library autosave, retries) running with the activity paused. It
+// ends when the run lets go.
+AppRegistry.registerHeadlessTask(BACKGROUND_TASK_KEY, () => () => LibraryAnalysisService.getInstance().whileHoldingDevice());
 
 // And once shortly after startup, for when no startup rescan is configured: by then the library
 // has loaded. A run with analysis off, or with nothing left to do, ends at once.

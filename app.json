@@ -3,7 +3,7 @@
     "name": "Zibo",
     "owner": "kallb123",
     "slug": "SimpleMediaBrowser",
-    "version": "2.13.0",
+    "version": "2.14.0",
     "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "zibo",
@@ -26,7 +26,7 @@
         "android.permission.WRITE_EXTERNAL_STORAGE"
       ],
       "package": "net.nawt.simplemediabrowser",
-      "versionCode": 81
+      "versionCode": 82
     },
     "web": {
       "output": "static",

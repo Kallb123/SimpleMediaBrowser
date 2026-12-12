@@ -3,6 +3,11 @@ package expo.modules.zibomediaanalysis
 import android.content.Context
 import android.util.Log
 import android.view.WindowManager
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.bridge.UiThreadUtil
+import com.facebook.react.jstasks.HeadlessJsTaskConfig
+import com.facebook.react.jstasks.HeadlessJsTaskContext
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
@@ -26,6 +31,9 @@ import java.util.concurrent.Executors
  */
 class ZiboMediaAnalysisModule : Module() {
   private val cancelToken = CancelToken()
+
+  /** The headless JS task that keeps JS timers running during a held run (main thread only). */
+  private var headlessTaskId: Int? = null
 
   private val executor: ExecutorService by lazy {
     Executors.newCachedThreadPool { runnable ->
@@ -60,9 +68,17 @@ class ZiboMediaAnalysisModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("ZiboMediaAnalysis")
 
+    Events(BACKGROUND_STOP_EVENT)
+
+    OnCreate {
+      AnalysisForegroundService.onStopRequested = { sendEvent(BACKGROUND_STOP_EVENT, emptyMap<String, Any>()) }
+    }
+
     OnDestroy {
       cancelToken.cancel()
       executor.shutdownNow()
+      AnalysisForegroundService.onStopRequested = null
+      AnalysisForegroundService.stop()
     }
 
     AsyncFunction("deviceProfile") { promise: Promise ->
@@ -133,9 +149,29 @@ class ZiboMediaAnalysisModule : Module() {
       cancelToken.cancel()
     }
 
+    // Screen-off analysis (M8): the foreground service and wake lock, plus a headless JS task.
+    // React Native stops JS timers while the activity is paused unless a headless task is running,
+    // and the library autosave and the retry schedule use timers, so the task is held for as long
+    // as the service. The JS side registers BACKGROUND_TASK_KEY with a promise that settles when
+    // the run releases the device.
+    Function("startBackgroundWork") { initial: Map<String, Any?> ->
+      val started = AnalysisForegroundService.start(context, contentOf(initial))
+      if (started) startHeadlessTask()
+      started
+    }
+
+    Function("updateBackgroundWork") { next: Map<String, Any?> ->
+      AnalysisForegroundService.update(contentOf(next))
+    }
+
+    Function("stopBackgroundWork") {
+      AnalysisForegroundService.stop()
+      finishHeadlessTask()
+    }
+
     // Lab runs take minutes; letting the screen lock mid-run can take the decoder away from us
     // (the system reclaims codecs from background apps), so the lab keeps the screen on while it
-    // runs. A real background analysis would need a foreground service instead.
+    // runs. Screen-off analysis uses the foreground service below instead (startBackgroundWork).
     Function("setKeepScreenOn") { on: Boolean ->
       val activity = appContext.currentActivity ?: return@Function
       activity.runOnUiThread {
@@ -147,6 +183,36 @@ class ZiboMediaAnalysisModule : Module() {
       }
     }
   }
+
+  private fun startHeadlessTask() {
+    val react = appContext.reactContext as? ReactContext ?: return
+    UiThreadUtil.runOnUiThread {
+      if (headlessTaskId != null) return@runOnUiThread
+      try {
+        headlessTaskId = HeadlessJsTaskContext.getInstance(react)
+          .startTask(HeadlessJsTaskConfig(BACKGROUND_TASK_KEY, Arguments.createMap(), 0, true))
+      } catch (t: Throwable) {
+        Log.w(TAG, "Could not start the headless task: ${t.rootMessage()}")
+      }
+    }
+  }
+
+  private fun finishHeadlessTask() {
+    val react = appContext.reactContext as? ReactContext ?: return
+    UiThreadUtil.runOnUiThread {
+      val id = headlessTaskId ?: return@runOnUiThread
+      headlessTaskId = null
+      // Usually already finished by JS (its promise settled); finishing twice does nothing.
+      HeadlessJsTaskContext.getInstance(react).finishTask(id)
+    }
+  }
+
+  private fun contentOf(map: Map<String, Any?>) = BackgroundWorkContent(
+    title = map["title"] as? String ?: "",
+    text = map["text"] as? String ?: "",
+    done = map["done"].asIntOrNull() ?: 0,
+    total = map["total"].asIntOrNull() ?: 0,
+  )
 
   private fun audioTrackOf(options: Map<String, Any?>): Int? = options["audioTrack"].asIntOrNull()
 
