@@ -2,8 +2,8 @@
  * zibo-media-analysis: the local Expo module behind library analysis (docs/library-analysis-plan.md).
  *
  * Production API (what `LibraryAnalysisService` uses): `probe`, `fileStat`, `checkSupport` (stored
- * facts only, no file I/O), `decodeTest`, `deviceProfile`, `cancel`, `setKeepScreenOn` and, since M5,
- * `measureLoudness` (meter B, sampled). The rest (`checkSupportLive`, the FFmpeg meter) is there for the Analysis lab
+ * facts only, no file I/O), `decodeTest`, `deviceProfile`, `cancel`, `setKeepScreenOn`, since M5
+ * `measureLoudness` (meter B, sampled) and, since M8, the screen-off `*BackgroundWork` calls. The rest (`checkSupportLive`, the FFmpeg meter) is there for the Analysis lab
  * screen (src/app/analysislab.tsx).
  *
  * Android only. On any other platform, or a build without the module (Expo Go, web, Jest),
@@ -284,7 +284,33 @@ interface ZiboMediaAnalysisNative {
   cancel(): void;
   /** Keeps the screen on (window FLAG_KEEP_SCREEN_ON) while true; the lab sets it for a run. */
   setKeepScreenOn(on: boolean): void;
+  /**
+   * Screen-off analysis (M8): starts a foreground service with a progress notification and a
+   * partial wake lock, plus the {@link BACKGROUND_TASK_KEY} headless JS task (so JS timers keep
+   * running while the activity is paused). False when the system refused to start the service.
+   */
+  startBackgroundWork(content: BackgroundWorkContent): boolean;
+  /** New notification text / progress for a held run. */
+  updateBackgroundWork(content: BackgroundWorkContent): void;
+  /** Ends the service, the wake lock and the headless task. Safe to call when nothing is held. */
+  stopBackgroundWork(): void;
+  /** `onBackgroundWorkStop`: the user pressed Stop on the notification, or the system's time limit ended the service. */
+  addListener(event: 'onBackgroundWorkStop', listener: () => void): { remove(): void };
 }
+
+/** The analysis notification's text. `total` 0 shows an indeterminate bar. */
+export interface BackgroundWorkContent {
+  title: string;
+  text: string;
+  done?: number;
+  total?: number;
+}
+
+/**
+ * Key of the headless JS task the native side starts with {@link ZiboMediaAnalysisNative.startBackgroundWork}.
+ * The app must register it (`AppRegistry.registerHeadlessTask`) with a task that resolves when the run lets go.
+ */
+export const BACKGROUND_TASK_KEY = 'ZiboLibraryAnalysis';
 
 /** The native module, or null where it isn't built in. */
 export const ZiboMediaAnalysis = requireOptionalNativeModule<ZiboMediaAnalysisNative>('ZiboMediaAnalysis');

@@ -282,6 +282,14 @@ export function isLoudnessEntry(v: unknown): v is ILoudnessEntry {
 export type AnalysisStage = 'probe' | 'check' | 'decode' | 'loudness';
 export const ANALYSIS_STAGES: readonly AnalysisStage[] = ['probe', 'check', 'decode', 'loudness'];
 
+/** What each stage is called in Settings and in the screen-off notification. */
+export const ANALYSIS_STAGE_LABELS: Readonly<Record<AnalysisStage, string>> = {
+    probe: 'Reading files',
+    check: 'Checking playback',
+    loudness: 'Measuring loudness',
+    decode: 'Test-playing files',
+};
+
 /**
  * Per-item cost before this device has measured anything, from the M0 Fire HD runs (MicroSD):
  * probe median ~1 s, a capability check is a few tens of ms, a decode test (~2 s of audio and

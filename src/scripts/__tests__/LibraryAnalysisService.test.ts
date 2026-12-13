@@ -1,5 +1,5 @@
 import { configureStore } from '@reduxjs/toolkit';
-import type { DecodeTestOptions, DecodeTestResult, LoudnessOptions, LoudnessResult, ProbeResult, ProbeTrack } from '@modules/zibo-media-analysis';
+import type { BackgroundWorkContent, DecodeTestOptions, DecodeTestResult, LoudnessOptions, LoudnessResult, ProbeResult, ProbeTrack } from '@modules/zibo-media-analysis';
 import { BACKGROUND_LOUDNESS_BUDGET } from '@/scripts/loudnessPlan';
 import { BACKGROUND_DECODE_BUDGET, LibraryAnalysisService, RECLAIM_RETRY_MS, decodeSummary } from '@/scripts/LibraryAnalysisService';
 import type { AnalysisNative } from '@/scripts/LibraryAnalysisService';
@@ -9,7 +9,7 @@ import type { IMediaObject } from '@/scripts/libraryUtils';
 import libraryReducer, { setAudiobooks, setMediaLibrary, setMovies, setPlaybackChecks } from '@/store/libraryReducer';
 import type { IMediaAudiobook, IMediaLibrary } from '@/store/libraryReducer';
 import scanReducer from '@/store/scanReducer';
-import settingsReducer, { setLibraryAnalysis } from '@/store/settingsReducer';
+import settingsReducer, { setLibraryAnalysis, setLibraryAnalysisScreenOff } from '@/store/settingsReducer';
 
 jest.mock('@modules/zibo-media-analysis', () => ({ ZiboMediaAnalysis: null }));
 jest.mock('@/scripts/Logger', () => ({
@@ -55,6 +55,11 @@ function fakeNative() {
     supportFor: (t: { index: number }) => (t.index === 1 ? 'unsupported-subtype' : 'handled') as 'handled' | 'unsupported-subtype',
     keepScreenOn: [] as boolean[],
     cancelled: 0,
+    /** What startBackgroundWork returns (false = the system refused the service). */
+    holdAllowed: true,
+    /** 'start …' / 'update …' / 'stop', in order. */
+    background: [] as string[],
+    stopListeners: [] as (() => void)[],
     api: null as unknown as AnalysisNative,
   };
   native.api = {
@@ -77,6 +82,13 @@ function fakeNative() {
     }),
     cancel: jest.fn(() => { native.cancelled++; }),
     setKeepScreenOn: jest.fn((on: boolean) => { native.keepScreenOn.push(on); }),
+    startBackgroundWork: jest.fn((c: BackgroundWorkContent) => { native.background.push(`start ${c.text}`); return native.holdAllowed; }),
+    updateBackgroundWork: jest.fn((c: BackgroundWorkContent) => { native.background.push(`update ${c.text}`); }),
+    stopBackgroundWork: jest.fn(() => { native.background.push('stop'); }),
+    addListener: jest.fn((_event: 'onBackgroundWorkStop', listener: () => void) => {
+      native.stopListeners.push(listener);
+      return { remove: () => {} };
+    }),
   };
   return native;
 }
@@ -139,13 +151,78 @@ describe('LibraryAnalysisService', () => {
     expect(native.calls).toEqual([]);
   });
 
-  it('keeps the screen on only for a foreground run', async () => {
+  it('with the screen-off setting off, keeps the screen on only for a foreground run', async () => {
+    store.dispatch(setLibraryAnalysisScreenOff(false));
     store.dispatch(setMovies([movie('a')]));
     await service.run();
     expect(native.keepScreenOn).toEqual([]);
     store.dispatch(setMovies([movie('b')]));
     await service.run({ foreground: true });
     expect(native.keepScreenOn).toEqual([true, false]);
+    expect(native.background).toEqual([]);
+  });
+
+  describe('screen off (M8)', () => {
+    it('holds the device once a run has work, instead of keeping the screen on, and lets go at the end', async () => {
+      store.dispatch(setMovies([movie('a')]));
+      await service.run({ foreground: true });
+      expect(native.keepScreenOn).toEqual([]);
+      expect(native.background[0]).toMatch(/^start Reading files: 0 of 1/);
+      expect(native.background[native.background.length - 1]).toBe('stop');
+      expect(native.background.filter((b) => b.startsWith('start'))).toHaveLength(1);
+      // A new stage updates the notification.
+      expect(native.background).toContainEqual(expect.stringMatching(/^update Checking playback: 0 of 1/));
+      expect(native.background).toContainEqual(expect.stringMatching(/^update Test-playing files: 0 of 1/));
+    });
+
+    it('holds the device for background runs too, but not for a run with nothing to do', async () => {
+      store.dispatch(setMovies([movie('a')]));
+      await service.run();
+      expect(native.background[0]).toMatch(/^start /);
+      native.background.length = 0;
+      await service.run();
+      expect(native.background).toEqual([]);
+    });
+
+    it('falls back to keeping the screen on when the system refuses the service (foreground runs only)', async () => {
+      native.holdAllowed = false;
+      store.dispatch(setMovies([movie('a')]));
+      await service.run();
+      expect(native.keepScreenOn).toEqual([]);
+      store.dispatch(setMovies([movie('b')]));
+      await service.run({ foreground: true });
+      expect(native.keepScreenOn).toEqual([true, false]);
+      // Asked once per run, then not again.
+      expect(native.background.filter((b) => b.startsWith('start'))).toHaveLength(2);
+      expect(native.background).not.toContain('stop');
+    });
+
+    it('stops the run when Stop is pressed in the notification', async () => {
+      store.dispatch(setMovies([movie('a'), movie('b')]));
+      native.probeImpl = async (uri) => {
+        native.stopListeners.forEach((l) => l());
+        return probeOk(uri);
+      };
+      await service.run({ foreground: true });
+      expect(native.calls.filter((c) => c.startsWith('probe'))).toHaveLength(1);
+      expect(native.calls.some((c) => c.startsWith('decode'))).toBe(false);
+      expect(native.background[native.background.length - 1]).toBe('stop');
+    });
+
+    it('settles the headless task when the hold ends', async () => {
+      await expect(service.whileHoldingDevice()).resolves.toBeUndefined();
+      store.dispatch(setMovies([movie('a')]));
+      let settled = false;
+      native.decodeImpl = async () => {
+        void service.whileHoldingDevice().then(() => { settled = true; });
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        return decodeOk();
+      };
+      await service.run();
+      await Promise.resolve();
+      expect(settled).toBe(true);
+    });
   });
 
   it('decode-tests at most the budget in the background, everything in the foreground', async () => {

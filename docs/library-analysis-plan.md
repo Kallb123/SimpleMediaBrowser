@@ -190,7 +190,7 @@ item. So:
 - Treat a reclaimed decoder (`CodecException.ERROR_RECLAIMED`) as "retry this item later",
   never as a file failure or a compatibility issue.
 - Analysis that keeps going with the screen off needs an Android foreground service with a
-  notification. That is a follow-up (M8), not part of M3.
+  notification. That is a follow-up (M8), not part of M3. *Built in M8: see there.*
 
 ### 3.5 Settings and setup
 
@@ -817,7 +817,30 @@ audiobooks; the level holds through an interruption.
 - **Per-item "always use external player"** override, set from an error's details.
 - **Analysis with the screen off**: an Android foreground service (with its notification
   and a partial wake lock) so a long first pass can run overnight while charging, instead
-  of keeping the screen on (§3.4).
+  of keeping the screen on (§3.4). *Built first (2026-12-12), see below.*
+
+**Screen off — status (2026-12-12):** built; needs the Fire HD check.
+
+- `AnalysisForegroundService` (Kotlin, in the module): started by `startBackgroundWork` once a run
+  has work (a run with nothing to do shows nothing). Low-importance notification "Analysing your
+  library" with the stage, done/total, time left and a progress bar, updated at most every 2 s
+  and on each stage change; **Stop** stops the run (stored results kept, as with the Stop button
+  in Settings); tapping it opens the app. Holds a partial wake lock (12 h safety timeout). Type
+  `dataSync` (API 29–34) or `mediaProcessing` (API 35+, which also gets `onTimeout` after the
+  system's 6 h a day: the run stops).
+- A headless JS task is held with the service. Without it React Native pauses JS timers while the
+  activity is paused, and the library autosave (SQLite) runs on a timer, so results found with the
+  screen off would only be saved once the screen came back on.
+- Setting **Keep going with the screen off** (Settings → Library analysis, on by default,
+  `settings.libraryAnalysisScreenOff`, not in the JSON backup like the other analysis switches).
+  On: background and "Analyse library now" runs both hold the device, and the screen is not kept
+  on. Off, or when the system refuses to start the service: "Analyse library now" keeps the screen
+  on as before. Android 13+ asks for the notification permission when it is switched on or a run
+  is started; a refusal only hides the notification.
+- Background runs keep their budgets (25 decode tests, 10 measurements); "Analyse library now"
+  is the overnight run. A reclaimed decoder still ends the run with a retry 5 min later; that
+  timer only fires once the screen is back on, since the hold ends with the run.
+- Not done: "only while charging" (§12, item 6).
 
 ---
 

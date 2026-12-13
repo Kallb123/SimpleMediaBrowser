@@ -6,6 +6,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val TAG = "ZiboMediaAnalysis"
 
+/** Event sent when the user stops a screen-off run from its notification (or the system's time limit ends it). */
+internal const val BACKGROUND_STOP_EVENT = "onBackgroundWorkStop"
+
+/** Headless JS task key held during a screen-off run; index.ts exports the same string. */
+internal const val BACKGROUND_TASK_KEY = "ZiboLibraryAnalysis"
+
 // Media3 marks most of what this module uses (MetadataRetriever, MediaExtractorCompat, MediaCodecUtil,
 // renderers) as @UnstableApi. That is an androidx.annotation.RequiresOptIn marker which kotlinc does not
 // enforce (only Android lint does, and the Expo module plugin sets lint abortOnError = false), so no

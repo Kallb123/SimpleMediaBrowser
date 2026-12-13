@@ -61,6 +61,9 @@ android {
 dependencies {
   // Keep in sync with expo-video / expo-audio (see node_modules/expo-video/android/build.gradle).
   def androidxMedia3Version = "1.8.0"
+  // HeadlessJsTaskContext: keeps JS timers running while a screen-off analysis run holds the device.
+  implementation "com.facebook.react:react-android"
+
   implementation "androidx.media3:media3-exoplayer:${androidxMedia3Version}"
   implementation "androidx.media3:media3-common:${androidxMedia3Version}"
   implementation "androidx.media3:media3-extractor:${androidxMedia3Version}"
